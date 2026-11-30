@@ -4,9 +4,44 @@ export const TURN_KINDS = Object.freeze(['口诀', '画面', '反例']);
 export const SPEAKERS = Object.freeze(['user', 'assistant', 'inferred']);
 
 export const sha256 = (value) => createHash('sha256').update(String(value), 'utf8').digest('hex');
+export const QUOTE_ID_SCHEME = 'quote-id.source-v1';
+export const LEGACY_QUOTE_ID_SCHEME = 'quote-id.legacy-v1';
 
-export function stableQuoteId({ speaker, turnIndex, text }) {
+// 旧 ID 只用于识别历史证据；它没有文档作用域，不能再用于生成新证据。
+export function legacyQuoteId({ speaker, turnIndex, text }) {
   return `q_${sha256(`${turnIndex}\u0000${speaker}\u0000${text}`).slice(0, 12)}`;
+}
+
+export function stableQuoteId({ speaker, turnIndex, text, source, sourceId, documentId, document } = {}) {
+  if (typeof speaker !== 'string' || !speaker) throw new Error('quote_id 缺少 speaker。');
+  if (!Number.isInteger(turnIndex) || turnIndex < 0) throw new Error('quote_id 的 turnIndex 必须是非负整数。');
+  if (typeof text !== 'string' || !text) throw new Error('quote_id 缺少原句 text。');
+  const scopedDocument = documentId ?? document ?? sourceId;
+  if (source == null && (scopedDocument == null || String(scopedDocument) === '')) {
+    throw new Error('stableQuoteId 必须提供 source 或 documentId；旧结构请用 legacyQuoteId 显式兼容，不能静默生成跨会话碰撞的 ID。');
+  }
+  const scope = {
+    document_id: scopedDocument == null ? null : String(scopedDocument),
+    source_sha256: source == null ? null : sha256(String(source).replace(/\r\n/g, '\n')),
+  };
+  const material = [QUOTE_ID_SCHEME, JSON.stringify(scope), turnIndex, speaker, text].join('\u0000');
+  return `q_${sha256(material).slice(0, 12)}`;
+}
+
+// 兼容映射是显式数据，不改写历史 quote_id：旧证据继续保留旧身份，新证据使用 scoped_id。
+export function quoteIdCompatibility(input) {
+  const scopedDocument = input.documentId ?? input.document ?? input.sourceId;
+  return {
+    schema_version: 'quote-id-compatibility.v1',
+    method: `${LEGACY_QUOTE_ID_SCHEME}->${QUOTE_ID_SCHEME}:explicit-no-rewrite`,
+    legacy_id: legacyQuoteId(input),
+    scoped_id: stableQuoteId(input),
+    scope: {
+      document_id: scopedDocument == null ? null : String(scopedDocument),
+      source_sha256: input.source == null ? null : sha256(String(input.source).replace(/\r\n/g, '\n')),
+    },
+    historical_identity_preserved: true,
+  };
 }
 
 export function stableTurnId(turn) {

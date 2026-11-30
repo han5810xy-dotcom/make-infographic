@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 
-export const VERSION = '2.1.1';
+export const VERSION = '2.1.2';
 export const ARCHIVE_NAME = `make-infographic-${VERSION}.zip`;
 export const REQUIRED_FILES = Object.freeze([
   'SKILL.md',
@@ -28,9 +28,11 @@ export const REQUIRED_FILES = Object.freeze([
   'assets/demo-turn-card.png',
   'assets/demo-knowledge-source.md',
   'examples/knowledge-ioed-authored.json',
+  'examples/knowledge-ioed-audit.json',
+  'examples/knowledge-ioed-audit-public.pem',
   'examples/knowledge-ioed-main.png',
-  'examples/knowledge-ioed-backbone.png',
   'examples/knowledge-ioed-detail.png',
+  'examples/knowledge-ioed-overview.png',
   'bridge/server.mjs',
   'extension/manifest.json',
   'extension/trace-core.js',

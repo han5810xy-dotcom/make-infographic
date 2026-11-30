@@ -3,7 +3,7 @@ import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
-import { learningState, recordAnswer, revealConcept, exportLearning, probeFor, ROUTES } from './learning-core.mjs';
+import { learningState, recordAnswer, revealConcept, exportLearning, probeFor, routeUnlocked, ROUTES } from './learning-core.mjs';
 
 const MAX_BODY = 1024 * 1024;
 const ASSETS = new Map([
@@ -90,7 +90,7 @@ function safeConcept(concept) {
     kind: concept.kind,
     due: concept.due,
     evidence_stage: concept.evidence_stage,
-    routes: concept.routes,
+    routes: Object.fromEntries(Object.entries(concept.routes).map(([route, info]) => [route, { attempts: info.attempts, due: info.due, due_at: info.due_at, interval_days: info.interval_days, stage: info.stage }])),
     sources: concept.sources.map((source) => ({
       structure_id: source.structure_id,
       proposition_id: source.proposition_id,
@@ -173,6 +173,7 @@ export async function startLearningServer({ workspace, port = 5279, host = '127.
         const concept = state.projection.rows.find((item) => item.concept_id === conceptId);
         if (!concept) throw new HttpError(404, '找不到这个概念。');
         const route = requestedRoute || ROUTES.find((item) => concept.routes[item].due) || 'recall';
+        if (!routeUnlocked(state.events, conceptId, route, state.aliases)) throw new HttpError(409, `先完成「${ROUTES[ROUTES.indexOf(route) - 1]}」的独立回忆，再进入「${route}」；不能跳级。`);
         return sendJson(res, 200, probeFor(concept, route));
       }
       if (pathname === '/api/answer') {
@@ -182,7 +183,7 @@ export async function startLearningServer({ workspace, port = 5279, host = '127.
         if (input.route !== undefined && !ROUTES.includes(input.route)) throw new HttpError(400, 'route 不合法。');
         if (typeof input.answer !== 'string' || !input.answer.trim()) throw new HttpError(400, '请先写下自己的解释。');
         if (input.answer.length > 10000) throw new HttpError(400, '单次答案不能超过 10000 字。');
-        if (input.prompt_id !== undefined && typeof input.prompt_id !== 'string') throw new HttpError(400, 'prompt_id 不合法。');
+        if (typeof input.prompt_id !== 'string' || !input.prompt_id) throw new HttpError(400, '缺少 prompt_id；请先取题再作答。');
         const result = await recordAnswer(root, input);
         return sendJson(res, 200, result);
       }
@@ -206,7 +207,7 @@ export async function startLearningServer({ workspace, port = 5279, host = '127.
       throw new HttpError(404, '接口不存在。');
     } catch (error) {
       if (res.writableEnded || res.destroyed) return;
-      const status = error instanceof HttpError ? error.status : /题目已变化|找不到这个概念|学习事件/.test(error.message || '') ? 409 : 500;
+      const status = error instanceof HttpError ? error.status : /题目已变化|找不到这个概念|学习事件|先完成|不能跳级/.test(error.message || '') ? 409 : 500;
       if (status === 500) console.error('[learn]', error);
       sendJson(res, status, { ok: false, error: status === 500 ? '本地服务暂时无法完成请求；原始文件未被覆盖。' : error.message });
     }

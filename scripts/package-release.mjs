@@ -20,7 +20,12 @@ const epochValue = process.env.SOURCE_DATE_EPOCH ?? '315532800';
 if (!/^\d+$/.test(epochValue)) throw new Error('SOURCE_DATE_EPOCH 必须是非负 Unix 秒数。');
 
 const archive = await buildZip(root, output, files, { epoch: Number(epochValue) });
+const extensionFiles = REQUIRED_FILES.filter((name) => name.startsWith('extension/'));
+const extensionArchive = await buildZip(root, join(dist, 'qwen-trace-extension-0.1.1.zip'), extensionFiles, {
+  epoch: Number(epochValue), validate: false,
+});
 await writeFile(join(dist, 'install.mjs'), installer);
 console.log(`已打包 ${files.length} 个文件 → ${output}`);
-console.log(`大小 ${archive.length} 字节；安装器：${join(dist, 'install.mjs')}`);
+console.log(`扩展包 ${extensionFiles.length} 个文件 → ${join(dist, 'qwen-trace-extension-0.1.1.zip')}`);
+console.log(`大小 ${archive.length} 字节；扩展包 ${extensionArchive.length} 字节；安装器：${join(dist, 'install.mjs')}`);
 console.log('OK');

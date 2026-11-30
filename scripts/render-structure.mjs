@@ -10,6 +10,7 @@ const COLORS = Object.freeze({
   ink: '#17181c', white: '#ffffff', line: '#dce2ee', muted: '#5c626e',
 });
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+const FONT_ATTR = esc(FONT);
 
 function charWidth(char) {
   if (/[\u2E80-\u9FFF\uF900-\uFAFF]/.test(char)) return 1;
@@ -327,11 +328,14 @@ function nodeSvg(node) {
   const refuted = structure?.relations?.some((relation) => relation.kind === '反驳' && relation.from === proposition.id);
   const corrected = structure?.relations?.some((relation) => relation.kind === '反驳' && relation.to === proposition.id);
   const role = proposition.__viewRole || (refuted ? '旧判断' : corrected ? '纠正' : structure?.backbone?.includes(proposition.id) ? '主干' : '分支');
-  return `${shapeSvg}<text data-node-id="${esc(proposition.id)}" x="${x + w / 2}" y="${firstY}" text-anchor="middle" font-family="${FONT}" font-size="${node.fontSize}" font-weight="${node.fontWeight}" fill="${tone.ink}">${text}</text><text x="${x + w - 14}" y="${y + 22}" text-anchor="end" font-family="${FONT}" font-size="15" font-weight="700" fill="${tone.fill === COLORS.ink ? '#ffd666' : tone.stroke}">${role} · ${esc(proposition.id.split('_')[0])} · ${badge}</text>`;
+  const displayRole = structure?.candidate_only ? `候选·${role}` : role;
+  return `${shapeSvg}<text data-node-id="${esc(proposition.id)}" x="${x + w / 2}" y="${firstY}" text-anchor="middle" font-family="${FONT_ATTR}" font-size="${node.fontSize}" font-weight="${node.fontWeight}" fill="${tone.ink}">${text}</text><text x="${x + w - 14}" y="${y + 22}" text-anchor="end" font-family="${FONT_ATTR}" font-size="15" font-weight="700" fill="${tone.fill === COLORS.ink ? '#ffd666' : tone.stroke}">${displayRole} · ${esc(proposition.id.split('_')[0])} · ${badge}</text>`;
 }
 
 function headerSvg(structure, view) {
-  const kicker = structure.authoring_mode === 'auto-candidate' ? '自动候选 · 待复核' : 'AI 对话 · 知识结构';
+  const kicker = structure.candidate_only || structure.authoring_mode === 'auto-candidate'
+    ? '自动候选 · 非正式 · 待人工复核'
+    : structure.publication_status === 'needs_relation_audit' ? '作者稿 · 关系待外部审计' : '作者稿 · 知识结构';
   const headline = view.props.headline || view.props.title || structure.topic;
   const headlineLines = wrapText(headline, 1060, 54);
   const subheadLines = view.props.subhead ? wrapText(view.props.subhead, 1060, 22) : [];
@@ -342,7 +346,7 @@ function headerSvg(structure, view) {
   const subheadText = subheadLines.map((line, index) => `<tspan x="70" dy="${index ? 30 : 0}">${esc(line)}</tspan>`).join('');
   return {
     height,
-    svg: `<text x="70" y="38" font-family="${FONT}" font-size="16" font-weight="800" letter-spacing="2" fill="${COLORS.blue}">${kicker}</text><text x="70" y="102" font-family="${FONT}" font-size="54" font-weight="850" fill="${COLORS.ink}">${headlineText}</text>${subheadLines.length ? `<text x="70" y="${102 + headlineHeight + 8}" font-family="${FONT}" font-size="22" font-weight="600" fill="${COLORS.muted}">${subheadText}</text>` : ''}<line x1="70" y1="${height}" x2="1130" y2="${height}" stroke="${COLORS.line}" stroke-width="2"/>`,
+    svg: `<text x="70" y="38" font-family="${FONT_ATTR}" font-size="16" font-weight="800" letter-spacing="2" fill="${COLORS.blue}">${kicker}</text><text x="70" y="102" font-family="${FONT_ATTR}" font-size="54" font-weight="850" fill="${COLORS.ink}">${headlineText}</text>${subheadLines.length ? `<text x="70" y="${102 + headlineHeight + 8}" font-family="${FONT_ATTR}" font-size="22" font-weight="600" fill="${COLORS.muted}">${subheadText}</text>` : ''}<line x1="70" y1="${height}" x2="1130" y2="${height}" stroke="${COLORS.line}" stroke-width="2"/>`,
   };
 }
 
@@ -364,21 +368,21 @@ function evidenceSvg(structure, view, startY) {
     const body = blocks.map((block) => {
       const start = blockY;
       blockY += block.height;
-      return `<text x="92" y="${start}" font-family="${FONT}" font-size="14" font-weight="700" fill="${COLORS.gray}">${esc(block.attribution)}</text>${block.lines.map((line, index) => `<text x="92" y="${start + 24 + index * 23}" font-family="${FONT}" font-size="17" fill="${COLORS.ink}">${esc(line)}</text>`).join('')}`;
+      return `<text x="92" y="${start}" font-family="${FONT_ATTR}" font-size="14" font-weight="700" fill="${COLORS.gray}">${esc(block.attribution)}</text>${block.lines.map((line, index) => `<text x="92" y="${start + 24 + index * 23}" font-family="${FONT_ATTR}" font-size="17" fill="${COLORS.ink}">${esc(line)}</text>`).join('')}`;
     }).join('');
-    rows.push(`<rect x="70" y="${y}" width="1060" height="${height}" rx="12" fill="#f8fafc" stroke="${COLORS.line}"/><text x="92" y="${y + 24}" font-family="${FONT}" font-size="14" font-weight="800" fill="${COLORS.blue}">${esc(proposition.id.split('_')[0])} · 证据</text>${body}`);
+    rows.push(`<rect x="70" y="${y}" width="1060" height="${height}" rx="12" fill="#f8fafc" stroke="${COLORS.line}"/><text x="92" y="${y + 24}" font-family="${FONT_ATTR}" font-size="14" font-weight="800" fill="${COLORS.blue}">${esc(proposition.id.split('_')[0])} · 证据</text>${body}`);
     y += height + 14;
   }
   return { height: rows.length ? y - startY + 20 : 0, svg: rows.join('') };
 }
 
-function takeawaySvg(text, startY) {
+function takeawaySvg(text, startY, candidateOnly = false) {
   if (!text) return { height: 0, svg: '' };
   const lines = wrapText(text, 1000, 28);
   const height = 52 + lines.length * 36;
   return {
     height: height + 24,
-    svg: `<rect x="70" y="${startY}" width="1060" height="${height}" rx="16" fill="${COLORS.ink}"/><text x="96" y="${startY + 28}" font-family="${FONT}" font-size="16" font-weight="800" fill="#ffd666">结论</text>${lines.map((line, index) => `<text x="96" y="${startY + 66 + index * 36}" font-family="${FONT}" font-size="28" font-weight="750" fill="#fff">${esc(line)}</text>`).join('')}`,
+    svg: `<rect x="70" y="${startY}" width="1060" height="${height}" rx="16" fill="${COLORS.ink}"/><text x="96" y="${startY + 28}" font-family="${FONT_ATTR}" font-size="16" font-weight="800" fill="#ffd666">${candidateOnly ? '候选结论 · 未经作者稿确认' : '结论'}</text>${lines.map((line, index) => `<text x="96" y="${startY + 66 + index * 36}" font-family="${FONT_ATTR}" font-size="28" font-weight="750" fill="#fff">${esc(line)}</text>`).join('')}`,
   };
 }
 
@@ -390,7 +394,7 @@ function gapsSvg(structure, startY) {
     const why = String(gap.why || '');
     const lines = wrapText(`缺口：${missing}——${why}`, 1000, 17);
     const height = 24 + lines.length * 23;
-    rows.push(`<rect x="70" y="${y}" width="1060" height="${height}" rx="10" fill="#fff" stroke="${COLORS.orange}" stroke-dasharray="8 6"/>${lines.map((line, index) => `<text x="90" y="${y + 28 + index * 23}" font-family="${FONT}" font-size="17" fill="${COLORS.orange}">${esc(line)}</text>`).join('')}`);
+    rows.push(`<rect x="70" y="${y}" width="1060" height="${height}" rx="10" fill="#fff" stroke="${COLORS.orange}" stroke-dasharray="8 6"/>${lines.map((line, index) => `<text x="90" y="${y + 28 + index * 23}" font-family="${FONT_ATTR}" font-size="17" fill="${COLORS.orange}">${esc(line)}</text>`).join('')}`);
     y += height + 12;
   }
   return { height: rows.length ? y - startY + 16 : 0, svg: rows.join('') };
@@ -409,7 +413,7 @@ export function buildStructureSvg(structure, view) {
     const to = byId.get(relation.to);
     const style = edgeStyle(relation.kind);
     const path = edgePath(from, to, relation.kind, view);
-    const label = `<g><rect x="${path.label.x - 38}" y="${path.label.y - 17}" width="76" height="30" rx="15" fill="#fff" stroke="${style.color}"/><text x="${path.label.x}" y="${path.label.y + 4}" text-anchor="middle" font-family="${FONT}" font-size="15" font-weight="700" fill="${style.color}">${esc(relation.kind)}</text></g>`;
+    const label = `<g><rect x="${path.label.x - 38}" y="${path.label.y - 17}" width="76" height="30" rx="15" fill="#fff" stroke="${style.color}"/><text x="${path.label.x}" y="${path.label.y + 4}" text-anchor="middle" font-family="${FONT_ATTR}" font-size="15" font-weight="700" fill="${style.color}">${esc(relation.kind)}</text></g>`;
     if (style.bracket) {
       const a = boundaryPoint(from, center(to));
       const b = boundaryPoint(to, center(from));
@@ -423,14 +427,14 @@ export function buildStructureSvg(structure, view) {
     return `<path data-edge-id="${esc(relation.id)}" data-kind="${esc(relation.kind)}" d="${path.d}" fill="none" stroke="${style.color}" stroke-width="${style.width}"${style.dash ? ` stroke-dasharray="${style.dash}"` : ''} marker-end="url(#arrow-${style.marker})"${style.double ? ' marker-start="url(#arrow-gray)"' : ''}/>${label}`;
   }).join('');
   let y = laid.height + 30;
-  const takeaway = takeawaySvg(laid.takeaway, y);
+  const takeaway = takeawaySvg(laid.takeaway, y, structure.candidate_only === true);
   y += takeaway.height;
   const evidence = evidenceSvg(structure, view, y);
   y += evidence.height;
   const gaps = gapsSvg(structure, y);
   y += gaps.height;
   const height = Math.max(900, y + 50);
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${CANVAS_W}" height="${height}" viewBox="0 0 ${CANVAS_W} ${height}" role="img" aria-label="${esc(view.props.title || structure.topic)}"><defs>${defs}</defs><rect width="100%" height="100%" fill="#fff"/>${header.svg}<text x="1130" y="38" text-anchor="end" font-family="${FONT}" font-size="18" fill="${COLORS.gray}">@han5810xy · make-infographic</text>${edges}${laid.nodes.map(nodeSvg).join('')}${takeaway.svg}<g data-evidence>${evidence.svg}</g><g data-gaps>${gaps.svg}</g></svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${CANVAS_W}" height="${height}" viewBox="0 0 ${CANVAS_W} ${height}" role="img" aria-label="${esc(view.props.title || structure.topic)}"><defs>${defs}</defs><rect width="100%" height="100%" fill="#fff"/>${header.svg}<text x="1130" y="38" text-anchor="end" font-family="${FONT_ATTR}" font-size="18" fill="${COLORS.gray}">@han5810xy · make-infographic</text>${edges}${laid.nodes.map(nodeSvg).join('')}${takeaway.svg}<g data-evidence="">${evidence.svg}</g><g data-gaps="">${gaps.svg}</g></svg>`;
 }
 
 export function buildStructureHtml(structure, view, { navigation = null } = {}) {
@@ -439,7 +443,7 @@ export function buildStructureHtml(structure, view, { navigation = null } = {}) 
     ? `<nav class="view-nav" aria-label="结构视图">${navigation.views.map((item) => `<a href="${esc(item.href)}"${item.id === view.id ? ' aria-current="page"' : ''}>${esc(item.title)}</a>`).join('')}<a href="${esc(navigation.source || 'index.html')}">来源对话</a><a href="${esc(navigation.evidence || 'index.html')}">证据索引</a><a href="index.html">返回图集</a></nav>`
     : '';
   const status = structure.degradation?.html_only ? '<p class="status">本页为 HTML 输出，未做浏览器截图。</p>' : '';
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(view.props.title || structure.topic)}</title><style>*{box-sizing:border-box}html,body{margin:0;background:#eef2f8}body{font-family:${FONT}}main{max-width:1200px;margin:auto;background:#fff;padding:0 0 24px}.view-nav{display:flex;flex-wrap:wrap;gap:10px;padding:14px 20px;border-bottom:1px solid ${COLORS.line};background:#f8fafc}.view-nav a{color:${COLORS.blue};font-size:13px;text-decoration:none}.view-nav a[aria-current]{font-weight:800}.status{padding:10px 20px;background:#fff7e9;color:#7a4a00;font-size:13px}svg{display:block;width:100%;height:auto}</style></head><body><main>${links}${status}${svg}</main></body></html>`;
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(view.props.title || structure.topic)}</title><style>*{box-sizing:border-box}html,body{margin:0;background:#eef2f8}body{font-family:${FONT_ATTR}}main{max-width:1200px;margin:auto;background:#fff;padding:0 0 24px}.view-nav{display:flex;flex-wrap:wrap;gap:10px;padding:14px 20px;border-bottom:1px solid ${COLORS.line};background:#f8fafc}.view-nav a{color:${COLORS.blue};font-size:13px;text-decoration:none}.view-nav a[aria-current]{font-weight:800}.status{padding:10px 20px;background:#fff7e9;color:#7a4a00;font-size:13px}svg{display:block;width:100%;height:auto}</style></head><body><main>${links}${status}${svg}</main></body></html>`;
 }
 
 export async function renderStructurePng(structure, view, outPath, { scale = 2 } = {}) {

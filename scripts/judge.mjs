@@ -100,7 +100,7 @@ function expandEvidence(evidence) {
         ...item,
         text,
         display,
-        quote_id: stableQuoteId({ speaker: item.speaker, turnIndex: item.turn_index, text }),
+        quote_id: stableQuoteId({ speaker: item.speaker, turnIndex: item.turn_index, text, documentId: item.document_id }),
       };
       const cues = new Set(cuesOf(text));
       if (hasAssistantAction(clause)) cues.add('action');
@@ -123,7 +123,7 @@ function subEvidence(parent, text) {
   const item = { ...parent, text: quote, display };
   return {
     ...item,
-    quote_id: stableQuoteId({ speaker: parent.speaker, turnIndex: parent.turn_index, text: quote }),
+    quote_id: stableQuoteId({ speaker: parent.speaker, turnIndex: parent.turn_index, text: quote, documentId: parent.document_id }),
     cues: [...new Set([
       ...cuesOf(quote),
       ...(hasAssistantAction(item) ? ['action'] : []),

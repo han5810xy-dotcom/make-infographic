@@ -6,6 +6,9 @@ import { launchBrowser, closeBrowser } from './browser.mjs';
 import { buildStructureHtml, buildStructureSvg } from './render-structure.mjs';
 import { VISUAL_SYNTAX } from './visual-syntax.mjs';
 import { runKnowledgeWorkflow } from './workflow.mjs';
+import { resolveAuthoring } from './knowledge-authoring.mjs';
+import { relationReviewHash } from './relations.mjs';
+import { signedRelationAudit } from './test-audit-key.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const outDir = join(root, 'make-infographic/eval/m3/visual');
@@ -46,6 +49,8 @@ try {
     const view = structure.views[0];
     const html = buildStructureHtml(structure, view);
     const svg = buildStructureSvg(structure, view);
+    const svgParseError = await page.evaluate((source) => new DOMParser().parseFromString(source, 'image/svg+xml').querySelector('parsererror')?.textContent || '', svg);
+    assert.equal(svgParseError, '', `${structure.topo} SVG 不是合法 XML`);
     assert.ok(svg.includes('data-node-id='));
     assert.ok(svg.includes('@han5810xy · make-infographic'));
     assert.ok(!/\b(?:units|relations|coverage)\b|…|\.{3,}/.test(svg));
@@ -98,7 +103,15 @@ try {
 
 const flagshipSource = await readFile(join(root, 'make-infographic/assets/demo-knowledge-source.md'), 'utf8');
 const flagshipAuthored = JSON.parse(await readFile(join(root, 'make-infographic/examples/knowledge-ioed-authored.json'), 'utf8'));
-const flagshipWorkflow = await runKnowledgeWorkflow(flagshipSource, { authored: flagshipAuthored });
+const flagshipResolved = resolveAuthoring(flagshipAuthored, flagshipSource);
+flagshipResolved.structure.quality_status = { passed: true, errors: [] };
+const flagshipAudit = signedRelationAudit({
+  auditor: 'synthetic-fixture-auditor',
+  audited_at: '2026-11-28T00:00:00.000Z',
+  method: 'external-fixture-manifest',
+  items: flagshipResolved.structure.relations.map((relation) => ({ relation_id: relation.id, content_hash: relationReviewHash(relation, flagshipResolved.evidenceIndex, flagshipResolved.structure), result: 'supported' })),
+}, flagshipResolved.structure);
+const flagshipWorkflow = await runKnowledgeWorkflow(flagshipSource, { authored: flagshipAuthored, relationAudit: flagshipAudit });
 const flagship = flagshipWorkflow.structure;
 const nodeText = (svg) => {
   const map = new Map();

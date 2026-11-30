@@ -139,12 +139,16 @@ function parseUtterances(source) {
 
 export function collectDialogue(source) {
   const raw = String(source ?? '').replace(/\r\n/g, '\n');
-  const { utterances, sawMarker } = parseUtterances(raw);
+  const parsed = parseUtterances(raw);
+  const documentId = sourceHash(raw);
+  const utterances = parsed.utterances.map((utterance) => ({ ...utterance, document_id: documentId }));
   const evidence = [];
   for (const utterance of utterances) {
     for (const sentence of splitSentences(utterance.text)) {
       evidence.push({
-        quote_id: stableQuoteId({ speaker: utterance.speaker, turnIndex: utterance.turn_index, text: sentence.quote }),
+        quote_id: stableQuoteId({ speaker: utterance.speaker, turnIndex: utterance.turn_index, text: sentence.quote, documentId }),
+        document_id: documentId,
+        quote_id_scheme: 'quote-id.source-v1',
         speaker: utterance.speaker,
         turn_index: utterance.turn_index,
         text: sentence.quote,
@@ -156,9 +160,9 @@ export function collectDialogue(source) {
   return {
     stage: 'collect',
     raw_source: raw,
-    source_hash: sourceHash(raw),
+    source_hash: documentId,
     source_chars: visibleLen(raw),
-    speaker_markers: sawMarker,
+    speaker_markers: parsed.sawMarker,
     utterances,
     evidence,
     candidates: evidence.filter((item) => item.cues.some((cue) => ['belief', 'revision', 'correction', 'contrast', 'proposal', 'challenge', 'claim', 'self_correction', 'action'].includes(cue))),

@@ -1,11 +1,13 @@
 import { collectDialogue, cleanDisplay } from './collect.mjs';
 import { stableQuoteId } from './contract.mjs';
 import { resolveAuthoring } from './knowledge-authoring.mjs';
-import { evidenceIndexFromCollected, finalizeStructure, validateStructure, visibleLen } from './knowledge-contract.mjs';
+import { evidenceIndexFromCollected, finalizeStructure, formalStructureHash, markCandidateOnly, validateStructure, visibleLen } from './knowledge-contract.mjs';
 import { buildPropositions, kindOf } from './propositionize.mjs';
-import { extractRelations, relationSemanticErrors, validateRelationsSemantics } from './relations.mjs';
+import { assertTrustedRelationAuditManifest, extractRelations, markRelationAuditStatus, relationSemanticErrors, validateRelationsSemantics } from './relations.mjs';
 import { buildFramework } from './attention.mjs';
 import { buildViews, viewConsistency } from './views.mjs';
+import { checkOutput } from './output-checks.mjs';
+import { buildStructureSvg } from './render-structure.mjs';
 
 const compact = (value) => String(value ?? '').toLowerCase().replace(/[\s，。！？；：、,.!?;:"“”‘’'()（）《》〈〉「」『』\[\]—…]/g, '');
 
@@ -30,8 +32,8 @@ function ensureKeyConclusions(structure, authored, collected, evidenceIndex) {
       missing.push(key);
       continue;
     }
-    const quote_id = stableQuoteId({ speaker: utterance.speaker, turnIndex: utterance.turn_index, text: key });
-    evidenceIndex.set(quote_id, { quote_id, speaker: utterance.speaker, turn_index: utterance.turn_index, text: key, source_text: utterance.text });
+    const quote_id = stableQuoteId({ speaker: utterance.speaker, turnIndex: utterance.turn_index, text: key, documentId: collected.source_hash });
+    evidenceIndex.set(quote_id, { quote_id, document_id: collected.source_hash, quote_id_scheme: 'quote-id.source-v1', speaker: utterance.speaker, turn_index: utterance.turn_index, text: key, source_text: utterance.text });
     structure.propositions.push({
       id: `p${structure.propositions.length + 1}`,
       kind: kindOf(text),
@@ -49,7 +51,7 @@ function ensureKeyConclusions(structure, authored, collected, evidenceIndex) {
   return structure;
 }
 
-async function runSingle(source, collected, authored, proposed = null) {
+async function runSingle(source, collected, authored, proposed = null, relationAudit = null, preview = false) {
   const steps = [];
   let structure;
   let evidenceIndex;
@@ -70,6 +72,11 @@ async function runSingle(source, collected, authored, proposed = null) {
     structure = finalizeStructure({ ...structure, relations: extracted.relations, gaps: [...structure.gaps, ...extracted.gaps] });
   }
   structure.authoring_mode = authored ? 'authored' : 'auto-candidate';
+  if (authored) {
+    structure.candidate_only = false;
+    for (const proposition of structure.propositions || []) proposition.candidate_only = false;
+    for (const relation of structure.relations || []) relation.candidate_only = false;
+  } else markCandidateOnly(structure);
   steps.push({ step: 1, name: '完整浏览用户对话', turns: collected.utterances?.length || 0, source_chars: visibleLen(source) });
   steps.push({ step: 2, name: '分析注意力权重', propositions: structure.propositions.length, note: '由 buildFramework 在关系已知后重算纠正度' });
 
@@ -87,24 +94,45 @@ async function runSingle(source, collected, authored, proposed = null) {
   structure.gaps = [...(structure.gaps || []), ...automatic.gaps];
   const validRelations = [];
   for (const relation of structure.relations || []) {
-    const errors = relationSemanticErrors(relation, structure, evidenceIndex);
+    const errors = relationSemanticErrors(relation, structure, evidenceIndex, relationAudit);
     if (errors.length) structure.gaps.push({ missing: '关系证据不足，已从正式结构删除', why: errors.join('；') });
     else validRelations.push(relation);
   }
   structure.relations = validRelations;
   structure = finalizeStructure(structure);
-  steps.push({ step: 3, name: '理解对话内容', key_conclusions: structure.coverage?.total || 0, coverage: structure.coverage?.ratio ?? 1, gaps: structure.gaps.length });
+  if (authored) {
+    structure.candidate_only = false;
+    for (const proposition of structure.propositions || []) proposition.candidate_only = false;
+    for (const relation of structure.relations || []) relation.candidate_only = false;
+  } else markCandidateOnly(structure);
+  for (const relation of structure.relations) markRelationAuditStatus(relation, structure, evidenceIndex, relationAudit);
+  structure.publication_status = !authored
+    ? 'candidate_only'
+    : relationAudit ? 'ready' : 'needs_relation_audit';
+  steps.push({ step: 3, name: '理解对话内容', key_conclusions: structure.coverage?.total || 0, coverage: structure.coverage?.ratio ?? 1, gaps: structure.gaps.length, quality: structure.publication_status });
 
   const resolvedViews = structure.views;
   structure = buildFramework(structure, collected, evidenceIndex);
   structure = finalizeStructure(structure);
-  const relationErrors = validateRelationsSemantics(structure, evidenceIndex);
+  const relationErrors = validateRelationsSemantics(structure, evidenceIndex, relationAudit);
   if (relationErrors.length) throw new Error(`关系层未通过：${relationErrors.join('；')}`);
   steps.push({ step: 4, name: '逻辑提炼', relations: structure.relations.length, kinds: [...new Set(structure.relations.map((item) => item.kind))] });
 
   steps.push({ step: 5, name: '构建结构框架', backbone: structure.backbone.length, topo: structure.topo, weights: structure.propositions.map((item) => Number(item.weight.toFixed(3))) });
   structure.views = resolvedViews?.length ? resolvedViews : buildViews(structure, evidenceIndex);
   structure = finalizeStructure(structure);
+  const qualitySvg = Object.fromEntries(structure.views.map((view) => [view.id, buildStructureSvg(structure, view)]));
+  const qualityErrors = checkOutput(structure, { evidenceIndex, svgByView: qualitySvg, relationAudit }).filter((item) => item.severity === 'error');
+  structure.quality_status = { passed: qualityErrors.length === 0, errors: qualityErrors.map((item) => ({ id: item.id, message: item.message })) };
+  structure.formal_content_hash = formalStructureHash(structure);
+  if (relationAudit) {
+    if (!preview && relationAudit.structure_hash !== structure.formal_content_hash) throw new Error(`外部关系审计对应的正式结构语义哈希不一致（审计 ${relationAudit.structure_hash}，当前 ${structure.formal_content_hash}）。`);
+    structure.relation_audit_manifest = relationAudit;
+    if (preview) {
+      structure.audit_preview = true;
+      structure.publication_status = 'needs_relation_audit';
+    }
+  }
   const consistency = viewConsistency(structure);
   if (consistency.length) throw new Error(`图种选择未通过：${consistency.join('；')}`);
   steps.push({ step: 6, name: '按逻辑选择图种', views: structure.views.map((view) => ({ id: view.id, graphic: view.graphic, target: view.target })) });
@@ -116,16 +144,18 @@ async function runSingle(source, collected, authored, proposed = null) {
   return { structure, collected, evidenceIndex, steps, stats: { propositions: structure.propositions.length, relations: structure.relations.length, backbone: structure.backbone.length, views: structure.views.length, gaps: structure.gaps.length, coverage: structure.coverage?.ratio ?? 1 } };
 }
 
-export async function runKnowledgeWorkflow(source, { authored = null } = {}) {
+export async function runKnowledgeWorkflow(source, { authored = null, relationAudit = null, preview = false } = {}) {
+  if (relationAudit) assertTrustedRelationAuditManifest(relationAudit);
   const collected = collectDialogue(source);
   const runs = [];
+  let proposed = null;
   if (authored) {
-    runs.push(await runSingle(source, collected, authored));
+    runs.push(await runSingle(source, collected, authored, null, relationAudit, preview));
   } else {
-    const proposed = buildPropositions(collected);
+    proposed = buildPropositions(collected);
     for (const structure of proposed.structures) {
       const evidenceIndex = new Map(proposed.evidenceIndex);
-      runs.push(await runSingle(source, collected, null, { structure, evidenceIndex }));
+      runs.push(await runSingle(source, collected, null, { structure, evidenceIndex }, relationAudit, preview));
     }
   }
   const first = runs[0];
@@ -135,14 +165,16 @@ export async function runKnowledgeWorkflow(source, { authored = null } = {}) {
     backbone: total.backbone + run.stats.backbone,
     views: total.views + run.stats.views,
     gaps: total.gaps + run.stats.gaps,
-  }), { propositions: 0, relations: 0, backbone: 0, views: 0, gaps: 0 });
+  }), { propositions: 0, relations: 0, backbone: 0, views: 0, gaps: proposed?.gaps?.length ?? 0 });
   stats.structures = runs.length;
+  stats.candidate_structures = runs.filter((run) => run.structure.candidate_only === true).length;
   return {
-    structure: first.structure,
+    structure: first?.structure ?? null,
     structures: runs.map((run) => run.structure),
     collected,
-    evidenceIndex: first.evidenceIndex,
-    steps: first.steps,
+    evidenceIndex: first?.evidenceIndex ?? proposed?.evidenceIndex ?? new Map(),
+    steps: first?.steps ?? [],
+    gaps: first ? runs.flatMap((run) => run.structure.gaps || []) : proposed?.gaps ?? [],
     stats,
   };
 }

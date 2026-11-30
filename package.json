@@ -8,5 +8,8 @@
   "dependencies": {
     "puppeteer-core": "^24.43.1"
   },
-  "version": "2.1.1"
+  "scripts": {
+    "test": "node --test scripts/test-*.mjs"
+  },
+  "version": "2.1.2"
 }

@@ -1,3 +1,4 @@
+import { createSign, createVerify } from 'node:crypto';
 import { cleanDisplay } from './collect.mjs';
 import { stableQuoteId, visibleLen } from './contract.mjs';
 import { RELATION_KINDS, sha256 } from './knowledge-contract.mjs';
@@ -37,6 +38,7 @@ function overlapScore(text, proposition, evidenceIndex) {
 
 export function sourceSentences(collected) {
   const out = [];
+  const documentId = collected.source_hash || sha256(JSON.stringify(collected.utterances || []));
   for (const utterance of collected.utterances || []) {
     const text = String(utterance.text || '');
     let start = 0;
@@ -45,12 +47,12 @@ export function sourceSentences(collected) {
       const englishEnd = char === '.' && (index + 1 >= text.length || /\s/.test(text[index + 1])) && !/\d/.test(text[index - 1] || '');
       if (/[。！？!?]/.test(char) || englishEnd) {
         const quote = text.slice(start, index + 1).trim();
-        if (quote) out.push({ quote, text: cleanDisplay(quote), speaker: utterance.speaker, turn_index: utterance.turn_index, quote_id: stableQuoteId({ speaker: utterance.speaker, turnIndex: utterance.turn_index, text: quote }) });
+        if (quote) out.push({ quote, text: cleanDisplay(quote), speaker: utterance.speaker, turn_index: utterance.turn_index, document_id: documentId, quote_id: stableQuoteId({ speaker: utterance.speaker, turnIndex: utterance.turn_index, text: quote, documentId }) });
         start = index + 1;
       }
     }
     const tail = text.slice(start).trim();
-    if (tail) out.push({ quote: tail, text: cleanDisplay(tail), speaker: utterance.speaker, turn_index: utterance.turn_index, quote_id: stableQuoteId({ speaker: utterance.speaker, turnIndex: utterance.turn_index, text: tail }) });
+    if (tail) out.push({ quote: tail, text: cleanDisplay(tail), speaker: utterance.speaker, turn_index: utterance.turn_index, document_id: documentId, quote_id: stableQuoteId({ speaker: utterance.speaker, turnIndex: utterance.turn_index, text: tail, documentId }) });
   }
   return out;
 }
@@ -115,12 +117,18 @@ export function evidencePosition(proposition, sentence, evidenceIndex) {
 export function extractRelations(structure, collected, evidenceIndex) {
   const relations = [];
   const gaps = [];
+  const abstentions = [];
   const seen = new Set();
+  const abstain = (sentence, reason) => {
+    const item = { quote_id: sentence.quote_id, text: sentence.text, reason };
+    abstentions.push(item);
+    gaps.push({ missing: '关系置信不足，未建边', why: `${reason}：${sentence.text}` });
+  };
   for (const sentence of sourceSentences(collected)) {
     const kind = detectKind(sentence.text);
     if (!kind) continue;
     const directions = splitDirections(sentence.text, kind);
-    if (!directions) continue;
+    if (!directions) { abstain(sentence, '方向线索不足以确认两端'); continue; }
     const scored = structure.propositions.map((proposition) => ({
       proposition,
       left: overlapScore(directions[0], proposition, evidenceIndex),
@@ -128,7 +136,8 @@ export function extractRelations(structure, collected, evidenceIndex) {
     }));
     const left = scored.filter((item) => item.left >= 0.18).sort((a, b) => b.left - a.left)[0];
     const right = scored.filter((item) => item.right >= 0.18).sort((a, b) => b.right - a.right)[0];
-    if (!left || !right || left.proposition.id === right.proposition.id) continue;
+    if (!left || !right) { abstain(sentence, '两端命题覆盖不足'); continue; }
+    if (left.proposition.id === right.proposition.id) { abstain(sentence, '只找到一个端点，不能自连'); continue; }
     const leftPosition = evidencePosition(left.proposition, sentence, evidenceIndex);
     const rightPosition = evidencePosition(right.proposition, sentence, evidenceIndex);
     let from = left.proposition;
@@ -144,6 +153,7 @@ export function extractRelations(structure, collected, evidenceIndex) {
     }
     if ((kind === '因果' || kind === '条件') && [from.layer, to.layer].includes('example')) {
       gaps.push({ missing: '例子与主结论被连成因果或条件', why: `原句「${sentence.text}」两端层级不同，未建边。` });
+      abstentions.push({ quote_id: sentence.quote_id, text: sentence.text, reason: 'example-layer' });
       continue;
     }
     const key = `${from.id}|${to.id}|${kind}`;
@@ -157,9 +167,10 @@ export function extractRelations(structure, collected, evidenceIndex) {
       kind,
       evidence: [{ quote_id: sentence.quote_id, verbatim: true }],
       strength,
+      candidate_only: true,
     });
   }
-  return { relations, gaps };
+  return { relations, gaps, abstentions };
 }
 
 function directionalCue(kind, text) {
@@ -188,11 +199,105 @@ export function relationReviewHash(relation, evidenceIndex, structure = null) {
   }));
 }
 
-function hasValidReview(relation, evidenceIndex, structure) {
-  return !!relation.review_hash && relation.review_hash === relationReviewHash(relation, evidenceIndex, structure);
+export const RELATION_AUDIT_SCHEMA = 'relation-audit.v2';
+export const LEGACY_RELATION_AUDIT_SCHEMA = 'relation-audit.v1';
+
+function validateRelationAuditCore(manifest) {
+  if (!manifest || ![RELATION_AUDIT_SCHEMA, LEGACY_RELATION_AUDIT_SCHEMA].includes(manifest.schema_version)) throw new Error('外部关系审计清单版本不合法。');
+  if (typeof manifest.auditor !== 'string' || !manifest.auditor.trim()) throw new Error('外部关系审计清单缺少 auditor。');
+  if (typeof manifest.audited_at !== 'string' || !Number.isFinite(Date.parse(manifest.audited_at))) throw new Error('外部关系审计清单缺少合法 audited_at。');
+  if (typeof manifest.method !== 'string' || !manifest.method.trim()) throw new Error('外部关系审计清单缺少 method。');
+  if (!Array.isArray(manifest.items)) throw new Error('外部关系审计清单缺少逐项 items。');
+  const ids = new Set();
+  const hashes = new Set();
+  for (const item of manifest.items) {
+    if (!item || typeof item.relation_id !== 'string' || !item.relation_id) throw new Error('审计逐项缺少 relation_id。');
+    if (!/^[a-f0-9]{64}$/.test(item.content_hash || '')) throw new Error(`审计逐项 ${item.relation_id} 缺少合法 content_hash。`);
+    if (!['supported', 'rejected'].includes(item.result)) throw new Error(`审计逐项 ${item.relation_id} 的 result 不合法。`);
+    if (ids.has(item.relation_id) || hashes.has(item.content_hash)) throw new Error('外部关系审计清单含重复逐项。');
+    ids.add(item.relation_id);
+    hashes.add(item.content_hash);
+  }
+  return manifest;
 }
 
-export function relationSemanticErrors(relation, structure, evidenceIndex) {
+export function validateRelationAuditManifest(manifest) {
+  validateRelationAuditCore(manifest);
+  if (manifest.schema_version === RELATION_AUDIT_SCHEMA) {
+    if (!/^[a-f0-9]{64}$/.test(manifest.structure_hash || '')) throw new Error('签名审计清单缺少正式结构语义哈希。');
+    if (typeof manifest.key_id !== 'string' || !manifest.key_id.trim() || manifest.key_id.length > 120) throw new Error('签名审计清单缺少 key_id。');
+    if (typeof manifest.signature !== 'string' || !/^[A-Za-z0-9+/=]+$/.test(manifest.signature)) throw new Error('签名审计清单缺少合法 signature。');
+  }
+  return manifest;
+}
+
+export function relationAuditSigningMaterial(manifest) {
+  const { signature, ...material } = manifest;
+  void signature;
+  return JSON.stringify(material);
+}
+
+export function signRelationAuditManifest(manifest, privateKey) {
+  const unsigned = { ...manifest, schema_version: RELATION_AUDIT_SCHEMA, key_id: String(manifest.key_id || 'default') };
+  validateRelationAuditCore(unsigned);
+  const signature = createSign('RSA-SHA256').update(relationAuditSigningMaterial(unsigned), 'utf8').sign(privateKey, 'base64');
+  const signed = { ...unsigned, signature };
+  validateRelationAuditManifest(signed);
+  return signed;
+}
+
+export function assertTrustedRelationAuditManifest(manifest, publicKey = process.env.MI_RELATION_AUDIT_PUBLIC_KEY || null) {
+  validateRelationAuditManifest(manifest);
+  if (manifest.schema_version !== RELATION_AUDIT_SCHEMA) throw new Error('旧版无签名关系审计只读兼容，不能用于正式发布或学习。');
+  if (!publicKey) throw new Error('缺少 MI_RELATION_AUDIT_PUBLIC_KEY，无法验证关系审计签名。');
+  let valid = false;
+  try { valid = createVerify('RSA-SHA256').update(relationAuditSigningMaterial(manifest), 'utf8').verify(publicKey, manifest.signature, 'base64'); }
+  catch { valid = false; }
+  if (!valid) throw new Error('关系审计签名验证失败。');
+  return manifest;
+}
+
+export function relationAuditManifestHash(manifest) {
+  validateRelationAuditManifest(manifest);
+  return sha256(JSON.stringify(manifest));
+}
+
+export function relationAuditStatus(relation, structure, evidenceIndex, auditManifest = null) {
+  const content_hash = relationReviewHash(relation, evidenceIndex, structure);
+  const base = { content_hash, manifest_hash: auditManifest ? relationAuditManifestHash(auditManifest) : '' };
+  if (!auditManifest) {
+    return { ...base, audited: false, status: 'unaudited', result: 'unreviewed', reason: relation.review_hash ? 'inline-review-hash-is-not-audit' : 'missing-external-audit' };
+  }
+  try { assertTrustedRelationAuditManifest(auditManifest); }
+  catch { return { ...base, audited: false, status: 'unaudited', result: 'unreviewed', reason: 'untrusted-relation-audit' }; }
+  let item = auditManifest.items.find((entry) => entry.relation_id === relation.id);
+  if (item && item.content_hash !== content_hash) return { ...base, audited: false, status: 'unaudited', result: 'unreviewed', reason: 'content-changed-since-audit' };
+  const matchedBy = item ? 'relation_id' : 'content_hash';
+  if (!item) item = auditManifest.items.find((entry) => entry.content_hash === content_hash);
+  if (!item) return { ...base, audited: false, status: 'unaudited', result: 'unreviewed', reason: 'missing-external-audit-item' };
+  return {
+    ...base,
+    matched_by: matchedBy,
+    audited: item.result === 'supported',
+    status: item.result === 'supported' ? 'audited' : 'rejected',
+    result: item.result,
+    reason: item.result === 'supported' ? 'external-manifest' : 'external-manifest-rejected',
+    auditor: auditManifest.auditor,
+    audited_at: auditManifest.audited_at,
+    method: auditManifest.method,
+  };
+}
+
+export function markRelationAuditStatus(relation, structure, evidenceIndex, auditManifest = null) {
+  const status = relationAuditStatus(relation, structure, evidenceIndex, auditManifest);
+  relation.audit_status = status.status;
+  relation.audit_reason = status.reason;
+  relation.audit_content_hash = status.content_hash;
+  relation.audit_manifest_hash = status.manifest_hash;
+  return status;
+}
+
+export function relationSemanticErrors(relation, structure, evidenceIndex, auditManifest = null) {
   const errors = [];
   if (!RELATION_KINDS.includes(relation.kind)) return [`${relation.id}：关系种类不合法`];
   const from = structure.propositions.find((item) => item.id === relation.from);
@@ -200,8 +305,13 @@ export function relationSemanticErrors(relation, structure, evidenceIndex) {
   if (!from || !to) return [...errors, `${relation.id}：两端命题不存在`];
   const texts = (relation.evidence || []).map((item) => evidenceIndex?.get(item.quote_id)?.text || '').filter(Boolean);
   if (!texts.length) return [...errors, `${relation.id}：没有可核对的关系原句`];
-  const reviewed = hasValidReview(relation, evidenceIndex, structure);
-  if (!reviewed) {
+  if (['因果', '支持'].includes(relation.kind) && (relation.evidence || []).some((item) => {
+    const source = evidenceIndex?.get(item.quote_id);
+    return source?.speaker === 'user' && /我觉得|我认为|我感|自我感觉|我已经|我确定|I feel|I think/i.test(source.text || '');
+  })) errors.push(`${relation.id}：用户自述不能作为因果或支持关系的证据`);
+  const audit = relationAuditStatus(relation, structure, evidenceIndex, auditManifest);
+  if (audit.status === 'rejected') errors.push(`${relation.id}：外部关系审计已拒绝，不能进入正式结构`);
+  if (!audit.audited) {
     if (!texts.some((text) => directionalCue(relation.kind, text))) errors.push(`${relation.id}：原句没有讲述「${relation.kind}」的明确方向线索`);
     for (const [label, proposition] of [['起点', from], ['终点', to]]) {
       const covered = texts.some((text) => overlapScore(text, proposition, evidenceIndex) >= 0.18);
@@ -226,8 +336,9 @@ export function relationSemanticErrors(relation, structure, evidenceIndex) {
   return errors;
 }
 
-export function validateRelationsSemantics(structure, evidenceIndex) {
+export function validateRelationsSemantics(structure, evidenceIndex, auditManifest = null) {
+  if (auditManifest) assertTrustedRelationAuditManifest(auditManifest);
   const errors = [];
-  for (const relation of structure.relations || []) errors.push(...relationSemanticErrors(relation, structure, evidenceIndex));
+  for (const relation of structure.relations || []) errors.push(...relationSemanticErrors(relation, structure, evidenceIndex, auditManifest));
   return [...new Set(errors)];
 }

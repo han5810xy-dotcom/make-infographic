@@ -7,7 +7,7 @@
       const trace = capture();
       const errors = globalThis.TraceCore.validateTrace(trace);
       if (errors.length) throw new Error(errors.join('；'));
-      chrome.storage.local.set({ lastTrace: trace }, () => sendResponse({ ok: true, trace }));
+      sendResponse({ ok: true, trace });
     } catch (error) {
       sendResponse({ ok: false, error: error?.message || '捕获失败' });
     }

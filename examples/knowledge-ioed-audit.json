@@ -1,0 +1,31 @@
+{
+  "schema_version": "relation-audit.v2",
+  "auditor": "bundled-demo-fixture",
+  "audited_at": "2026-11-29T00:00:00.000Z",
+  "method": "fixed-fixture-review-not-independent",
+  "key_id": "make-infographic-demo-v1",
+  "structure_hash": "0cd48e945cce29de2047862733305e154d9070c8d8b418866636c4edb9466d6c",
+  "items": [
+    {
+      "relation_id": "r1_3c3fdc51",
+      "content_hash": "bac234e69f66cabc1867c196758757a69a21e7c5a0a1207d8cda269b12f0cf1b",
+      "result": "supported"
+    },
+    {
+      "relation_id": "r2_86da3528",
+      "content_hash": "bd82808f7678c2bdb994a35f09bb799179b45989d356a6e1d107270d467cf9de",
+      "result": "supported"
+    },
+    {
+      "relation_id": "r3_adadb5d1",
+      "content_hash": "83474c30ad46c7798a2c515d8317985bce38610a54286a642b0e35421ca87740",
+      "result": "supported"
+    },
+    {
+      "relation_id": "r4_56f3c5bf",
+      "content_hash": "c9a25c894dff4af564f71f196bd4ac56cc882ab8ac8829e9e6f680e2cc93ca38",
+      "result": "supported"
+    }
+  ],
+  "signature": "Gqus28147TfbAfXhffLshq0tB7RAQMtnj/NumrF/x1VH6BQgcUqnnMEovhoWvY2FRiJB/AGxkQDkmmUUg+CvPvEcRxIjttammqKYRWXmvqmSyDVL5gRO5hDzr0bir6pvCQZPVLogld+dzMEX5nV4oJawPozmEsWXxuWHB9TfkZpd2Zv07YgdajwPLPucojTO1TYtJ8yIE706aQt+n6fZ0cNq/jCI77EUdpOOvIBMwpFcIS65f0HVQuH3kD/eUuQlRwE171GXrD1YOoz+YGp/jd/6Iq46bzBT+nu7JlGfM8xnVCqwYyeNPKyqe+52LS8K57BAjGHcgffDzt+akU5X1w=="
+}

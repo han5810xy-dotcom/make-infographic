@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { stableQuoteId } from './contract.mjs';
+import { legacyQuoteId, quoteIdCompatibility, stableQuoteId } from './contract.mjs';
 
 export const PROPOSITION_KINDS = Object.freeze(['定义', '主张', '因果', '条件', '对比', '步骤', '例子', '例外', '数据']);
 export const RELATION_KINDS = Object.freeze(['因果', '递进', '对比', '条件', '转折', '包含', '支持', '反驳']);
@@ -16,6 +16,104 @@ export const sha256 = (value) => createHash('sha256').update(String(value ?? '')
 export function stableConceptId(proposition) {
   const material = [proposition.kind, compact(proposition.text)].join('\u0000');
   return `c_${sha256(material).slice(0, 16)}`;
+}
+
+// 公开产物会剥除内部概念 ID；只有缺失时可由确定性语义哈希补回。
+export function fillMissingConceptIds(structure) {
+  for (const proposition of Array.isArray(structure?.propositions) ? structure.propositions : []) {
+    if (proposition && proposition.concept_id == null) proposition.concept_id = stableConceptId(proposition);
+  }
+  return structure;
+}
+
+// 导入、同步与发布都调用它；不能靠 c_ 前缀或 finalize 静默补 ID 来接纳旧/伪造结构。
+export function conceptIdentityErrors(structure) {
+  if (!structure || typeof structure !== 'object' || !Array.isArray(structure.propositions)) return ['结构缺少 propositions 数组'];
+  const errors = [];
+  const ids = new Set();
+  for (const proposition of structure.propositions) {
+    const label = proposition?.id || '未编号命题';
+    if (!proposition || typeof proposition !== 'object') { errors.push(`${label}：命题不是对象`); continue; }
+    if (!PROPOSITION_KINDS.includes(proposition.kind)) errors.push(`${label}：kind 不合法`);
+    if (typeof proposition.text !== 'string' || !proposition.text || visibleLen(proposition.text) > 60) errors.push(`${label}：命题文字为空或超过 60 字`);
+    if (ids.has(proposition.id)) errors.push(`${label}：命题 id 重复`);
+    ids.add(proposition.id);
+    const expected = stableConceptId(proposition);
+    if (proposition.concept_id !== expected) errors.push(`${label}：concept_id 与语义哈希不一致，应为 ${expected}`);
+  }
+  return errors;
+}
+
+export function assertConceptIdentities(structure, boundary = '结构') {
+  const errors = conceptIdentityErrors(structure);
+  if (errors.length) throw new Error(`${boundary}边界拒绝概念身份：${errors.join('；')}`);
+}
+
+// 自动切分/正则抽取只允许作为显式候选；正式学习与发布共用这道质量门。
+export function markCandidateOnly(structure) {
+  structure.authoring_mode = 'auto-candidate';
+  structure.candidate_only = true;
+  for (const proposition of structure.propositions || []) proposition.candidate_only = true;
+  for (const relation of structure.relations || []) relation.candidate_only = true;
+  return structure;
+}
+
+export function authoringSpecHash(spec) {
+  return sha256(JSON.stringify(spec));
+}
+
+export function formalStructureHash(structure) {
+  return sha256(JSON.stringify({
+    topic: structure.topic,
+    headline: structure.headline || '',
+    subhead: structure.subhead || '',
+    authoring_spec_hash: structure.authoring_spec_hash,
+    propositions: (structure.propositions || []).map((item) => ({
+      id: item.id, concept_id: item.concept_id, kind: item.kind, layer: item.layer,
+      text: item.text, provenance: item.provenance,
+      probe_questions: item.probe_questions && typeof item.probe_questions === 'object' ? item.probe_questions : null,
+      evidence: (item.evidence || []).map((entry) => [entry.quote_id, entry.speaker, entry.turn_index, entry.verbatim]),
+    })),
+    quality_status: structure.quality_status ?? null,
+    relations: (structure.relations || []).map((item) => ({
+      id: item.id, from: item.from, to: item.to, kind: item.kind, strength: item.strength,
+      evidence: (item.evidence || []).map((entry) => [entry.quote_id, entry.verbatim]),
+    })),
+  }));
+}
+
+export function formalArtifactErrors(structure) {
+  if (!structure || typeof structure !== 'object' || !Array.isArray(structure.propositions)) return ['不是可进入正式流程的知识结构'];
+  const errors = [];
+  if (structure.audit_preview === true) errors.push('审计预览未完成最终签名，不能进入正式发布或学习注册表');
+  if (structure.authoring_mode !== 'authored') errors.push('正式结构必须显式 authored；自动候选不能靠删标记伪装');
+  if (!structure.authoring_spec || typeof structure.authoring_spec !== 'object' || Array.isArray(structure.authoring_spec)
+    || structure.authoring_spec_hash !== authoringSpecHash(structure.authoring_spec)) errors.push('正式结构缺少可核验的作者稿来源与哈希');
+  if (structure.formal_content_hash !== formalStructureHash(structure)) errors.push('正式结构语义哈希不一致');
+  if (structure.quality_status?.passed !== true || !Array.isArray(structure.quality_status?.errors) || structure.quality_status.errors.length) errors.push('正式结构没有通过签名前的输出质量检查');
+  const auditManifest = structure.relation_audit_manifest;
+  if (!auditManifest || auditManifest.schema_version !== 'relation-audit.v2'
+    || auditManifest.structure_hash !== structure.formal_content_hash
+    || typeof auditManifest.signature !== 'string' || !/^[A-Za-z0-9+/=]+$/.test(auditManifest.signature)
+    || typeof auditManifest.key_id !== 'string' || !auditManifest.key_id.trim()) errors.push('正式结构缺少绑定语义哈希的 v2 签名审计清单');
+  const candidate = structure.candidate_only === true || structure.authoring_mode === 'auto-candidate' || structure.publication_status === 'candidate_only';
+  if (candidate) errors.push('自动候选没有 authored 作者稿，不能进入正式发布或学习注册表');
+  for (const proposition of structure.propositions || []) {
+    if (proposition?.candidate_only === true) errors.push(`${proposition.id || '未编号命题'}：候选命题不能进入正式发布或学习注册表`);
+  }
+  for (const relation of structure.relations || []) {
+    if (!relation || relation.from === relation.to) continue;
+    if (relation.candidate_only === true) errors.push(`${relation.id || '未编号关系'}：候选关系不能进入正式发布或学习注册表`);
+    if (relation.audit_status !== 'audited' || !/^[a-f0-9]{64}$/.test(relation.audit_content_hash || '') || !/^[a-f0-9]{64}$/.test(relation.audit_manifest_hash || '')) {
+      errors.push(`${relation.id || '未编号关系'}：缺少受支持的外部 relation audit，正式路径要求 authored + 外部审计`);
+    }
+  }
+  return errors;
+}
+
+export function assertFormalArtifact(structure, boundary = '正式产物') {
+  const errors = formalArtifactErrors(structure);
+  if (errors.length) throw new Error(`${boundary}质量门拒绝：${errors.join('；')}`);
 }
 
 export function stablePropositionId(proposition, index = 0) {
@@ -65,6 +163,8 @@ export function evidenceIndexFromCollected(collected) {
   for (const item of collected.evidence || []) {
     index.set(item.quote_id, {
       quote_id: item.quote_id,
+      document_id: item.document_id ?? item.source_hash,
+      quote_id_scheme: item.quote_id_scheme,
       speaker: item.speaker,
       turn_index: item.turn_index,
       text: item.text,
@@ -80,6 +180,35 @@ export function evidenceIndexFromCollected(collected) {
   return index;
 }
 
+function quoteIdError(quoteId, source) {
+  const material = { speaker: source.speaker, turnIndex: source.turn_index, text: source.text };
+  const documentId = source.document_id ?? source.source_hash;
+  const scoped = documentId != null || source.source != null
+    ? stableQuoteId({ ...material, documentId, source: source.source })
+    : null;
+  if (scoped && quoteId === scoped) return '';
+  // 历史 ID 保持原身份并可读；只有明确命中旧算法才兼容，不把它升级或伪装成新 ID。
+  if (quoteId === legacyQuoteId(material) && source.quote_id_scheme !== 'quote-id.source-v1') return '';
+  return 'quote_id 与原句哈希不一致';
+}
+
+function legacyQuoteWarnings(index) {
+  const warnings = [];
+  for (const source of index?.values?.() || []) {
+    if (!source?.text || source.quote_id_scheme === 'quote-id.source-v1') continue;
+    const material = { speaker: source.speaker, turnIndex: source.turn_index, text: source.text };
+    if (source.quote_id !== legacyQuoteId(material)) continue;
+    const documentId = source.document_id ?? source.source_hash;
+    const mapping = documentId != null || source.source != null
+      ? quoteIdCompatibility({ ...material, documentId, source: source.source })
+      : null;
+    warnings.push(mapping
+      ? `旧证据 ID 兼容读取（身份未改写）：${mapping.legacy_id} -> ${mapping.scoped_id}`
+      : `旧证据 ID 兼容读取（身份未改写）：${source.quote_id}；缺少文档作用域，重新采集后才能生成映射`);
+  }
+  return warnings;
+}
+
 function validEvidence(item, index) {
   if (!item || typeof item.quote_id !== 'string' || !item.quote_id) return 'evidence 缺少 quote_id';
   if (!['user', 'assistant'].includes(item.speaker)) return 'evidence.speaker 只能是 user 或 assistant';
@@ -90,8 +219,8 @@ function validEvidence(item, index) {
     const source = index.get(item.quote_id);
     if (source.speaker !== item.speaker || source.turn_index !== item.turn_index) return `evidence 的发言者或轮次对不上：${item.quote_id}`;
     if (source.text !== undefined) {
-      const expected = stableQuoteId({ speaker: item.speaker, turnIndex: item.turn_index, text: source.text });
-      if (expected !== item.quote_id) return `evidence 的 quote_id 与原句哈希不一致：${item.quote_id}`;
+      const error = quoteIdError(item.quote_id, source);
+      if (error) return `evidence 的 ${error}：${item.quote_id}`;
     }
     if (source.source_text !== undefined && !source.source_text.includes(source.text)) return `evidence 原句不在当前来源中：${item.quote_id}`;
   }
@@ -104,6 +233,7 @@ export function validateProposition(proposition, index) {
   if (!/^p\d+(?:_[a-f0-9]{8})?$/.test(proposition.id || '')) errors.push(`${proposition.id || '未编号'}：id 必须形如 p1 或 p1_abcd1234`);
   if (!PROPOSITION_KINDS.includes(proposition.kind)) errors.push(`${proposition.id}：kind 不在允许列表内`);
   if (!/^c_[a-f0-9]{16}$/.test(proposition.concept_id || '')) errors.push(`${proposition.id}：concept_id 不合法`);
+  else if (proposition.concept_id !== stableConceptId(proposition)) errors.push(`${proposition.id}：concept_id 与命题内容不一致`);
   if (!proposition.text || visibleLen(proposition.text) > 60) errors.push(`${proposition.id}：命题为空或超过 60 字`);
   if (!Array.isArray(proposition.evidence) || !proposition.evidence.length) errors.push(`${proposition.id}：没有 evidence`);
   if (Array.isArray(proposition.evidence) && proposition.evidence.length > 2) errors.push(`${proposition.id}：evidence 最多两条`);
@@ -114,6 +244,11 @@ export function validateProposition(proposition, index) {
   if (!Number.isFinite(proposition.weight) || proposition.weight < 0 || proposition.weight > 1) errors.push(`${proposition.id}：weight 必须在 0~1`);
   if (!PROVENANCE.includes(proposition.provenance)) errors.push(`${proposition.id}：provenance 只能是 quote、summary 或 inferred`);
   if (!LAYERS.includes(proposition.layer)) errors.push(`${proposition.id}：layer 必须是 main、branch、example 或 background`);
+  if (proposition.candidate_only != null && typeof proposition.candidate_only !== 'boolean') errors.push(`${proposition.id}：candidate_only 必须是布尔值`);
+  const exampleOnly = proposition.kind !== '例子' && proposition.layer !== 'example'
+    && (proposition.evidence || []).length > 0
+    && (proposition.evidence || []).every((item) => /^(?:例如|比如|举例|例如说)/.test(index?.get(item.quote_id)?.text || ''));
+  if (exampleOnly) errors.push(`${proposition.id}：证据只是例子，不能把它写成主结论`);
   if (proposition.provenance === 'quote') {
     const exact = (proposition.evidence || []).some((item) => item.verbatim === true && index?.get(item.quote_id)?.text?.includes(proposition.text));
     if (!exact) errors.push(`${proposition.id}：标为 quote，但命题文字不是 evidence 原句的逐字片段`);
@@ -128,8 +263,8 @@ function validRelationEvidence(item, index) {
   if (index) {
     const source = index.get(item.quote_id);
     if (source.text !== undefined) {
-      const expected = stableQuoteId({ speaker: source.speaker, turnIndex: source.turn_index, text: source.text });
-      if (expected !== item.quote_id) return `关系 evidence 的 quote_id 与原句哈希不一致：${item.quote_id}`;
+      const error = quoteIdError(item.quote_id, source);
+      if (error) return `关系 evidence 的 ${error}：${item.quote_id}`;
     }
     if (source.source_text !== undefined && !source.source_text.includes(source.text)) return `关系 evidence 原句不在当前来源中：${item.quote_id}`;
   }
@@ -149,6 +284,11 @@ export function validateRelation(relation, propositionIds, index) {
     const error = validRelationEvidence(item, index);
     if (error) errors.push(`${relation.id}：${error}`);
   }
+  if (relation.candidate_only != null && typeof relation.candidate_only !== 'boolean') errors.push(`${relation.id}：candidate_only 必须是布尔值`);
+  if (['因果', '支持'].includes(relation.kind) && (relation.evidence || []).some((item) => {
+    const source = index?.get(item.quote_id);
+    return source?.speaker === 'user' && /我觉得|我认为|我感|自我感觉|我已经|我确定|I feel|I think/i.test(source.text || '');
+  })) errors.push(`${relation.id}：用户自述不能作为因果或支持关系的证据`);
   if (!Number.isFinite(relation.strength) || relation.strength < 0 || relation.strength > 1) errors.push(`${relation.id}：strength 必须在 0~1`);
   return errors;
 }
@@ -184,12 +324,23 @@ export function validateStructure(structure, { evidenceIndex, stage = 'all' } = 
   const errors = [];
   const warnings = [];
   if (!structure || typeof structure !== 'object') return { errors: ['Structure 不是对象'], warnings };
+  warnings.push(...legacyQuoteWarnings(evidenceIndex));
   if (!structure.topic || visibleLen(structure.topic) > 60) errors.push('topic 为空或超过 60 字');
   if (!Array.isArray(structure.propositions) || !structure.propositions.length) errors.push('propositions 为空');
   if (!Array.isArray(structure.propositions) || structure.propositions.length > 30) errors.push('命题超过 30 条，请按主题拆分');
   if (!Array.isArray(structure.relations)) errors.push('relations 必须是数组');
   if (!TOPOLOGIES.includes(structure.topo)) errors.push('topo 不在允许列表内');
   if (!Array.isArray(structure.gaps)) errors.push('gaps 必须是数组');
+  if (structure.candidate_only != null && typeof structure.candidate_only !== 'boolean') errors.push('candidate_only 必须是布尔值');
+  if (structure.publication_status != null && !['candidate_only', 'needs_relation_audit', 'ready'].includes(structure.publication_status)) errors.push('publication_status 不合法');
+  if (structure.authoring_mode === 'auto-candidate') {
+    if (structure.candidate_only !== true) errors.push('自动候选结构必须显式标记 candidate_only');
+    for (const proposition of structure.propositions || []) if (proposition?.candidate_only !== true) errors.push(`${proposition?.id || '未编号命题'}：自动命题必须显式标记 candidate_only`);
+    for (const relation of structure.relations || []) if (relation?.candidate_only !== true) errors.push(`${relation?.id || '未编号关系'}：自动关系必须显式标记 candidate_only`);
+  } else if (structure.authoring_mode === 'authored') {
+    for (const proposition of structure.propositions || []) if (proposition?.candidate_only === true) errors.push(`${proposition?.id || '未编号命题'}：作者稿不能把命题标成自动候选`);
+    for (const relation of structure.relations || []) if (relation?.candidate_only === true) errors.push(`${relation?.id || '未编号关系'}：作者稿不能把关系标成自动候选`);
+  }
 
   const propositionIds = new Set();
   const normalizedTexts = new Set();

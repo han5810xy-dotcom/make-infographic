@@ -4,16 +4,17 @@ import {
   finalizeStructure,
   validateStructure,
 } from './knowledge-contract.mjs';
-import { stableQuoteId } from './contract.mjs';
+import { legacyQuoteId, quoteIdCompatibility, stableQuoteId } from './contract.mjs';
 
-const q1 = stableQuoteId({ speaker: 'user', turnIndex: 0, text: '我以为分数高就说明学习有效。' });
-const q2 = stableQuoteId({ speaker: 'assistant', turnIndex: 1, text: '因为分数只说明测试跑通，所以要用真实作答判断理解。' });
-const q3 = stableQuoteId({ speaker: 'assistant', turnIndex: 1, text: '正确做法是保留旧判断、反例和新判断。' });
+const documentId = 'document-a';
+const q1 = stableQuoteId({ speaker: 'user', turnIndex: 0, text: '我以为分数高就说明学习有效。', documentId });
+const q2 = stableQuoteId({ speaker: 'assistant', turnIndex: 1, text: '因为分数只说明测试跑通，所以要用真实作答判断理解。', documentId });
+const q3 = stableQuoteId({ speaker: 'assistant', turnIndex: 1, text: '正确做法是保留旧判断、反例和新判断。', documentId });
 const collected = {
   evidence: [
-    { quote_id: q1, speaker: 'user', turn_index: 0, text: '我以为分数高就说明学习有效。' },
-    { quote_id: q2, speaker: 'assistant', turn_index: 1, text: '因为分数只说明测试跑通，所以要用真实作答判断理解。' },
-    { quote_id: q3, speaker: 'assistant', turn_index: 1, text: '正确做法是保留旧判断、反例和新判断。' },
+    { quote_id: q1, document_id: documentId, speaker: 'user', turn_index: 0, text: '我以为分数高就说明学习有效。' },
+    { quote_id: q2, document_id: documentId, speaker: 'assistant', turn_index: 1, text: '因为分数只说明测试跑通，所以要用真实作答判断理解。' },
+    { quote_id: q3, document_id: documentId, speaker: 'assistant', turn_index: 1, text: '正确做法是保留旧判断、反例和新判断。' },
   ],
   utterances: [],
 };
@@ -58,5 +59,27 @@ assert.notEqual(finalizeStructure(mutatedHash).id, finalized.id);
 const mutatedLayer = structuredClone(input);
 mutatedLayer.propositions[1].layer = 'example';
 assert.notEqual(finalizeStructure(mutatedLayer).id, finalized.id);
+
+const quote = { speaker: 'user', turnIndex: 0, text: '我以为分数高就说明学习有效。' };
+const otherDocumentId = stableQuoteId({ ...quote, documentId: 'document-b' });
+assert.notEqual(otherDocumentId, q1, '同一句话在不同文档必须使用不同证据 ID');
+assert.throws(() => stableQuoteId(quote), /source 或 documentId/);
+const compatibility = quoteIdCompatibility({ ...quote, documentId });
+assert.equal(compatibility.legacy_id, legacyQuoteId(quote));
+assert.equal(compatibility.scoped_id, q1);
+assert.equal(compatibility.historical_identity_preserved, true);
+
+const legacyIndex = new Map(index);
+legacyIndex.delete(q1);
+legacyIndex.set(compatibility.legacy_id, { quote_id: compatibility.legacy_id, document_id: documentId, speaker: quote.speaker, turn_index: quote.turnIndex, text: quote.text });
+const legacyInput = structuredClone(input);
+legacyInput.propositions[0].evidence[0].quote_id = compatibility.legacy_id;
+const legacyResult = validateStructure(finalizeStructure(legacyInput), { evidenceIndex: legacyIndex });
+assert.deepEqual(legacyResult.errors, []);
+assert.ok(legacyResult.warnings.some((warning) => warning.includes(`${compatibility.legacy_id} -> ${q1}`)), '旧 ID 必须保留身份并给出显式映射');
+
+const forgedConcept = structuredClone(finalized);
+forgedConcept.propositions[0].concept_id = 'c_0000000000000000';
+assert.ok(validateStructure(forgedConcept, { evidenceIndex: index }).errors.some((error) => error.includes('concept_id 与命题内容不一致')));
 
 console.log('knowledge contract OK');

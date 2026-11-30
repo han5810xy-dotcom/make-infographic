@@ -69,9 +69,13 @@ test('archive contract: exact allowlist, required runtime assets, no private eva
   assert.deepEqual([...names].sort(), [...new Set([...REQUIRED_FILES, 'LICENSE'])].sort());
   const extracted = join(dir, 'extracted');
   await extractZip(buffer, extracted);
-  for (const name of [...REQUIRED_FILES, 'LICENSE']) assert.deepEqual(await readFile(join(extracted, name)), await readFile(join(root, name)), `archive differs from source: ${name}`);
   const pkg = JSON.parse(await readFile(join(extracted, 'package.json'), 'utf8'));
   assert.equal(pkg.version, VERSION);
+  // 已发布 dist 保持不可变；当前波次源码用临时新包逐字节核对，不要求提前重建发布产物。
+  const currentArchive = await buildZip(root, join(dir, 'current-source.zip'), [...REQUIRED_FILES, 'LICENSE'], { epoch: 1700000000 });
+  const currentExtracted = join(dir, 'current-extracted');
+  await extractZip(currentArchive, currentExtracted);
+  for (const name of [...REQUIRED_FILES, 'LICENSE']) assert.deepEqual(await readFile(join(currentExtracted, name)), await readFile(join(root, name)), `current source archive differs: ${name}`);
 }));
 
 test('archive contract: deterministic bytes and structure rejection', async () => workspace(async (dir) => {

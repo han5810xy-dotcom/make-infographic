@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { launchBrowser, closeBrowser } from './browser.mjs';
@@ -11,6 +11,7 @@ const TraceCore = globalThis.TraceCore;
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const outDir = join(root, 'make-infographic/eval/access-m1');
+await rm(outDir, { recursive: true, force: true, maxRetries: 5 });
 const mockPath = join(outDir, 'mock-qwen.html');
 const tracePath = join(outDir, 'qwen-trace.json');
 const traceMdPath = join(outDir, 'qwen-trace.md');
@@ -80,6 +81,7 @@ const bridge = spawn(process.execPath, [join(root, 'make-infographic/bridge/serv
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let bridgeLogs = '';
+let bridgeResult;
 bridge.stdout.on('data', (chunk) => { bridgeLogs += chunk.toString(); });
 bridge.stderr.on('data', (chunk) => { bridgeLogs += chunk.toString(); });
 try {
@@ -100,7 +102,7 @@ try {
     headers: { 'content-type': 'application/json', 'x-mi-bridge-token': token },
     body: JSON.stringify(extensionTrace),
   });
-  const bridgeResult = await response.json();
+  bridgeResult = await response.json();
   assert.equal(response.status, 200, JSON.stringify(bridgeResult));
   assert.equal(bridgeResult.ok, true);
   assert.ok(bridgeResult.artifacts.png);
@@ -123,7 +125,7 @@ async function newestPng(workspace) {
   assert.ok(png, `${workspace} 没有 PNG`);
   return join(workspace, 'infographics', png);
 }
-const extensionPng = await newestPng(bridgeWorkspace);
+const extensionPng = bridgeResult.artifacts.png;
 const importPng = await newestPng(importWorkspace);
 const skillPng = await newestPng(skillWorkspace);
 for (const png of [extensionPng, importPng, skillPng]) {

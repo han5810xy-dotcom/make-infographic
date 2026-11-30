@@ -4,9 +4,12 @@ import { request as httpRequest } from 'node:http';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { finalizeStructure } from './knowledge-contract.mjs';
+import { formalStructureHash, sha256 } from './knowledge-contract.mjs';
+import { resolveAuthoring } from './knowledge-authoring.mjs';
 import { syncLearning } from './learning-core.mjs';
 import { startLearningServer } from './learn-server.mjs';
+import { markRelationAuditStatus, relationAuditManifestHash, relationReviewHash } from './relations.mjs';
+import { signedRelationAudit } from './test-audit-key.mjs';
 
 const proposition = (id, text, kind = '主张') => ({
   id, kind, layer: 'main', text,
@@ -16,16 +19,33 @@ const proposition = (id, text, kind = '主张') => ({
 
 async function fixture() {
   const workspace = await mkdtemp(join(tmpdir(), 'make-infographic-server-'));
-  const structure = finalizeStructure({
+  const source = '助手：分数只说明测试跑通。自己的话才留下学习证据。';
+  const authored = {
     topic: '学习证据', headline: '学习证据',
-    propositions: [proposition('p1', '分数只说明测试跑通'), proposition('p2', '自己的话才留下学习证据', '定义')],
-    relations: [{ from: 'p1', to: 'p2', kind: '支持', strength: 0.8, evidence: [{ quote_id: 'q_relation', speaker: 'assistant', turn_index: 1, verbatim: false }] }],
+    propositions: [
+      { id: 'p1', kind: '主张', layer: 'main', text: '分数只说明测试跑通', evidence: [{ speaker: 'assistant', turn_index: 0, text: '分数只说明测试跑通。', verbatim: true }], weight: 0.9, provenance: 'quote' },
+      { id: 'p2', kind: '定义', layer: 'main', text: '自己的话才留下学习证据', evidence: [{ speaker: 'assistant', turn_index: 0, text: '自己的话才留下学习证据。', verbatim: true }], weight: 0.9, provenance: 'quote' },
+    ],
+    relations: [{ id: 'r1', from: 'p1', to: 'p2', kind: '支持', strength: 0.8, evidence: [{ speaker: 'assistant', turn_index: 0, text: '分数只说明测试跑通。', verbatim: true }] }],
     topo: 'chain', backbone: ['p1'], gaps: [],
-  });
-  structure.source_hash = 'document-server-test';
+  };
+  const resolved = resolveAuthoring(authored, source);
+  const structure = resolved.structure;
+  structure.quality_status = { passed: true, errors: [] };
+  structure.formal_content_hash = formalStructureHash(structure);
+  const relation = structure.relations[0];
+  const relationAudit = signedRelationAudit({
+    auditor: 'test-external-auditor', audited_at: '2026-11-28T00:00:00.000Z', method: 'test fixture external review',
+    items: [{ relation_id: relation.id, content_hash: relationReviewHash(relation, resolved.evidenceIndex, structure), result: 'supported' }],
+  }, structure);
+  markRelationAuditStatus(relation, structure, resolved.evidenceIndex, relationAudit);
+  structure.relation_audit_manifest = relationAudit;
+  relation.audit_manifest_hash = relationAuditManifestHash(relationAudit);
+  structure.source_hash = sha256(source);
   await mkdir(join(workspace, 'infographics'), { recursive: true });
   await writeFile(join(workspace, 'infographics', 'a.json'), JSON.stringify(structure));
-  await writeFile(join(workspace, 'infographics', 'a.source.md'), '助手：分数只说明测试跑通。自己的话才留下学习证据。');
+  await writeFile(join(workspace, 'infographics', 'a.source.md'), source);
+  await writeFile(join(workspace, 'infographics', 'a.evidence.json'), JSON.stringify(Object.fromEntries(resolved.evidenceIndex)));
   await syncLearning(workspace);
   return workspace;
 }

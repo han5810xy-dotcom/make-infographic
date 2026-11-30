@@ -11,7 +11,7 @@ import { visibleLen, sha256 } from './knowledge-contract.mjs';
 import { syncLearning } from './learning-core.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const FLAGS = ['spec', 'in', 'source', 'out', 'scale', 'html-only', 'demo', 'help', ...WORKDIR_FLAGS];
+const FLAGS = ['spec', 'in', 'source', 'out', 'scale', 'html-only', 'demo', 'relation-audit', 'help', ...WORKDIR_FLAGS];
 const slug = (value) => String(value || '知识结构').replace(/[\\/:*?"<>|\s，。：；、！？]+/g, '').slice(0, 40) || '知识结构';
 const stamp = (date = new Date()) => `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}${String(date.getDate()).padStart(2, '0')}-${String(date.getHours()).padStart(2, '0')}${String(date.getMinutes()).padStart(2, '0')}${String(date.getSeconds()).padStart(2, '0')}`;
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
@@ -43,7 +43,9 @@ async function buildIndex(ws) {
   const items = records.map(({ stem, data, png, kind, fallback }) => {
     const title = data.headline || data.topic || data.title || '未命名';
     const detail = kind === 'structure'
-      ? `${data.propositions.length} 条命题 · ${data.relations.length} 条关系 · ${data.views.length} 个视图`
+      ? data.candidate_only
+        ? `自动候选（非正式）· ${data.propositions.length} 条候选命题 · ${data.relations.length} 条候选关系 · ${data.views.length} 个视图`
+        : `${data.propositions.length} 条命题 · ${data.relations.length} 条关系 · ${data.views.length} 个视图${data.publication_status === 'needs_relation_audit' ? ' · 关系待外部审计' : ''}`
       : `turn card · ${data.bodyChars || ''} 字`;
     const href = fallback ? `${stem}-fallback.html` : png || (kind === 'structure' ? `${stem}-v1.html` : `${stem}.html`);
     return `<article class="card"><a href="${esc(href)}">${png ? `<img src="${esc(png)}" alt="${esc(title)}">` : `<span>${fallback ? '诊断报告' : 'HTML'}</span>`}</a><h2>${esc(title)}</h2><p>${esc(detail)}</p><p><a href="${esc(`${stem}.json`)}">${kind === 'structure' ? '结构记录' : '卡片记录'}</a> · <a href="${esc(`${stem}.source.md`)}">来源对话</a>${kind === 'structure' ? ` · <a href="${esc(`${stem}.evidence.json`)}">证据索引</a>` : ''}</p></article>`;
@@ -59,9 +61,10 @@ export async function main(argv = process.argv.slice(2)) {
   const inVal = opt(argv, 'in', '');
   const sourceVal = opt(argv, 'source', '');
   const specFile = opt(argv, 'spec', '');
+  const relationAuditFile = opt(argv, 'relation-audit', '');
   const demo = argv.includes('--demo');
   if (wantsHelp(argv) || (!inVal && !sourceVal && !specFile && !demo)) {
-    console.log(`用法：node scripts/make.mjs --spec 作者结构.json --in 对话.md --out 主题\n     node scripts/make.mjs --in 对话.md --out 主题\n     node scripts/make.mjs --demo\n\n正式流程：模型先写 Proposition／Relation／Structure，脚本再校验、降级与渲染。\n--in 不带 --spec 时只跑自动候选模式，画面会标注“自动候选·待复核”。\n可选：--html-only  --scale 2  ${WORKDIR_HELP}\n旧版 turn card 仍在 scripts/make-turn-card.mjs。`);
+    console.log(`用法：node scripts/make.mjs --spec 作者结构.json --in 对话.md --out 主题\n     node scripts/make.mjs --in 对话.md --out 主题\n     node scripts/make.mjs --demo\n\n--demo 使用内置作者稿与固定演示审计，保留完整关系并同步本地学习库；该审计不是独立人工评审。\n正式流程：模型先写 Proposition／Relation／Structure，脚本再校验、降级与渲染。\n--in 不带 --spec 时只跑无模型 key 的启发式候选模式：画面标注“自动候选·非正式”，不会进入学习库或正式发布。\n正式路径需要宿主模型填写 authored JSON，并由外部 --relation-audit 清单逐条确认关系；行内 review_hash 不能代替审计。\n可选：--html-only  --scale 2  --relation-audit 外部审计清单.json  ${WORKDIR_HELP}\n旧版 turn card 仍在 scripts/make-turn-card.mjs。`);
     return 0;
   }
   const scale = Number(opt(argv, 'scale', '2'));
@@ -71,6 +74,7 @@ export async function main(argv = process.argv.slice(2)) {
   if (demo) {
     source = await readFile(join(here, '../assets/demo-knowledge-source.md'), 'utf8');
     authored = JSON.parse(await readFile(join(here, '../examples/knowledge-ioed-authored.json'), 'utf8'));
+    console.log('本次使用内置作者稿示例，不是你的对话，也没有调用模型 key。');
   } else {
     const sourcePath = sourceVal || inVal;
     if (!sourcePath) throw new Error('没有读到对话内容。');
@@ -78,7 +82,19 @@ export async function main(argv = process.argv.slice(2)) {
     if (specFile) authored = JSON.parse(await readFile(resolve(specFile), 'utf8'));
   }
   if (!source.trim()) throw new Error('对话内容为空。');
-  const workflow = await runKnowledgeWorkflow(source, { authored });
+  let relationAudit = relationAuditFile ? JSON.parse(await readFile(resolve(relationAuditFile), 'utf8')) : null;
+  if (demo && !relationAudit) {
+    relationAudit = JSON.parse(await readFile(join(here, '../examples/knowledge-ioed-audit.json'), 'utf8'));
+    const publicKey = await readFile(join(here, '../examples/knowledge-ioed-audit-public.pem'), 'utf8');
+    process.env.MI_RELATION_AUDIT_PUBLIC_KEY = publicKey;
+    console.log('内置演示使用固定审计样本；它只证明样例链路完整，不是独立人工评审。');
+  }
+  const workflow = await runKnowledgeWorkflow(source, { authored, relationAudit });
+  if (!workflow.structures.length) {
+    console.log('未生成候选：没有足够可靠的命题进入结构。');
+    for (const gap of workflow.gaps || []) console.log(`- ${gap.missing}：${gap.why}`);
+    return 2;
+  }
   const outputs = [];
   let hasFallback = false;
   await withArtifactLock(ws, async () => {
@@ -89,10 +105,10 @@ export async function main(argv = process.argv.slice(2)) {
     for (let structureIndex = 0; structureIndex < workflow.structures.length; structureIndex++) {
       let structure = workflow.structures[structureIndex];
       let svgByView = Object.fromEntries(structure.views.map((view) => [view.id, buildStructureSvg(structure, view)]));
-      let findings = checkOutput(structure, { evidenceIndex: workflow.evidenceIndex, svgByView });
+      let findings = checkOutput(structure, { evidenceIndex: workflow.evidenceIndex, svgByView, relationAudit });
       let actions = [];
       if (findings.some((item) => item.severity === 'error')) {
-        const degraded = degradeStructure(structure, { evidenceIndex: workflow.evidenceIndex });
+        const degraded = degradeStructure(structure, { evidenceIndex: workflow.evidenceIndex, relationAudit });
         structure = degraded.structure;
         actions = degraded.actions;
         findings = degraded.findings;
@@ -104,7 +120,7 @@ export async function main(argv = process.argv.slice(2)) {
       structure.source_hash = sha256(source);
       structure.workflow = workflow.steps;
       structure.checks = findings;
-      structure.degradation = { actions, html_only: argv.includes('--html-only'), browser_screenshotted: false };
+      structure.degradation = { actions, failed: hasErrors, html_only: argv.includes('--html-only'), browser_screenshotted: false };
       const suffix = workflow.structures.length > 1 ? `-${String(structureIndex + 1).padStart(2, '0')}` : '';
       const base = `${stamp()}_${slug(opt(argv, 'out', structure.topic))}${suffix}`;
       structure.source_file = join(outDir, `${base}.source.md`);
@@ -150,8 +166,11 @@ export async function main(argv = process.argv.slice(2)) {
   });
   const registry = await syncLearning(ws);
   const index = await buildIndex(ws);
-  console.log(`结构：${workflow.stats.structures} 份，${workflow.stats.propositions} 条命题，${workflow.stats.relations} 条关系，${workflow.stats.backbone} 条主干。`);
+  console.log(workflow.stats.candidate_structures
+    ? `自动候选（非正式）：${workflow.stats.candidate_structures} 份，${workflow.stats.propositions} 条候选命题，${workflow.stats.relations} 条候选关系；未作为正式结构验收。`
+    : `作者稿：${workflow.stats.structures} 份，${workflow.stats.propositions} 条命题，${workflow.stats.relations} 条关系，${workflow.stats.backbone} 条主干。`);
   console.log(`学习库已同步：${registry.concepts.length} 个跨对话概念。`);
+  if (workflow.stats.candidate_structures) console.log(`本次 ${workflow.stats.candidate_structures} 份自动候选被质量门排除，未进入学习注册表。`);
   console.log(`图集已更新：${index}`);
   if (hasFallback) {
     console.log('未通过：已保留诊断报告，但没有把失败产物报成成功。');

@@ -1,10 +1,19 @@
-# 对话 → 知识结构（make-infographic）2.1.1
+# 对话 → 知识结构（make-infographic）2.1.2
 
-先立命题与关系，再决定它长成什么图。每个结论、每条边、每个缺口都能回到原句。
+<div align="center">
+
+**先立命题与关系，再决定它长成什么图。**
+每个结论、每条边、每个缺口都能回到原句。
+
+![知识结构示例](knowledge-ioed-main.png)
+
+本地生成 · 逐字取证 · 确定性排版 · 无 API key
+
+</div>
 
 ## 安装
 
-把 `install.mjs` 和 `make-infographic-2.1.1.zip` 放在同一个文件夹，运行：
+把 `install.mjs` 和 `make-infographic-2.1.2.zip` 放在同一个文件夹，运行：
 
 ```powershell
 node install.mjs

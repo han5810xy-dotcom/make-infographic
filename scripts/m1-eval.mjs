@@ -131,7 +131,7 @@ async function main(argv) {
       false_positive_turns: predictedTurns - matchedPredictedTurns,
       untraceable_priors: untraceablePriors,
     },
-    pass: recall >= 0.8 && falsePositiveCases <= 1 && untraceablePriors === 0,
+    pass: recall >= 0.8 && precision >= 0.8 && falsePositiveCases <= 1 && untraceablePriors === 0,
     cases,
   };
   await mkdir(dirname(outPath), { recursive: true });
@@ -143,6 +143,7 @@ async function main(argv) {
     `- 真转弯：${trueTurns}`,
     `- 抽中：${matchedTrueTurns}`,
     `- 召回：${(recall * 100).toFixed(1)}%`,
+    `- 精确率：${(precision * 100).toFixed(1)}%`,
     `- 误报段数：${falsePositiveCases}`,
     `- 误报转弯数：${predictedTurns - matchedPredictedTurns}`,
     `- prior 不可追溯：${untraceablePriors}`,

@@ -102,7 +102,7 @@ node "$SKILL/scripts/make-turn-card.mjs" --in .source.md --out 主题
 ```bash
 node "$SKILL/scripts/learn.mjs" due
 node "$SKILL/scripts/learn.mjs" prompt <concept_id> --route explain
-node "$SKILL/scripts/learn.mjs" answer <concept_id> --route explain --self-report without_looking --answer "自己的话"
+node "$SKILL/scripts/learn.mjs" answer <concept_id> --route explain --prompt-id <题目编号> --self-report without_looking --answer "自己的话"
 node "$SKILL/scripts/learn.mjs" reveal <event_id>
 node "$SKILL/scripts/learn.mjs" serve --port 5279
 ```

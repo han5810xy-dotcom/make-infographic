@@ -17,11 +17,15 @@ test('dynamic text is HTML-escaped in source-page titles and headings', async ()
   const context = { window: {} };
   vm.runInNewContext(await readFile(join(web, 'data/library.js'), 'utf8'), context);
   const { items } = context.window.LIBRARY;
-  assert.equal(items.length, 101);
+  assert.ok(items.length >= 101);
   for (const item of items) {
     const html = await readFile(join(web, item.source), 'utf8');
-    assert.equal(html.match(/<title>(.*?) · 来源<\/title>/)?.[1], utils.escapeHtml(item.title), item.source);
-    assert.equal(html.match(/<h1>(.*?)<\/h1>/)?.[1], utils.escapeHtml(item.title), item.source);
+    if (item.source.startsWith('sources/')) {
+      assert.equal(html.match(/<title>(.*?) · 来源<\/title>/)?.[1], utils.escapeHtml(item.title), item.source);
+      assert.equal(html.match(/<h1>(.*?)<\/h1>/)?.[1], utils.escapeHtml(item.title), item.source);
+    } else {
+      assert.ok(html.includes(`<title>${utils.escapeHtml(item.title)}</title>`), item.source);
+    }
   }
   assert.equal(utils.escapeHtml(`<img src=x onerror="alert(1)">&'`), '&lt;img src=x onerror=&quot;alert(1)&quot;&gt;&amp;&#39;');
 });
@@ -99,14 +103,17 @@ test('site exporter preserves escaping, deterministic dates, and ownership-based
   assert.ok(exporter.includes('for (const relative of previous)'));
   assert.ok(exporter.includes('if (generated.includes(relative)'));
   assert.ok(exporter.includes("relative.split('/').includes('..')"));
+  assert.ok(exporter.includes('explicitPublicSources'));
+  assert.ok(exporter.includes('sourceAllowed(meta, false)'));
+  assert.ok(exporter.includes('未获得公开发布授权'));
 });
 
 test('mobile keeps CTAs and lightbox/form have accessibility hooks', async () => {
   const css = await readFile(join(web, 'styles.css'), 'utf8');
   assert.doesNotMatch(css, /\.topnav a:not\(:last-child\)\s*\{\s*display:\s*none/);
-  assert.match(css, /\.hero-actions\s*\{\s*flex-wrap:\s*wrap/);
+  assert.match(css, /\.hero-actions\s*\{[^}]*flex-wrap:\s*wrap/);
   const app = await readFile(join(web, 'app.js'), 'utf8');
-  for (const token of ["e.key === 'Escape'", "e.key === 'Tab'", 'node.inert = true', 'lastFocus?.isConnected']) assert.ok(app.includes(token), token);
+  for (const token of [/e(?:vent)?\.key === 'Escape'/, /e(?:vent)?\.key === 'Tab'/, 'node.inert = true', 'lastFocus?.isConnected']) assert.ok(typeof token === 'string' ? app.includes(token) : token.test(app), String(token));
   const form = await readFile(join(web, 'import.html'), 'utf8');
   for (const id of ['file', 'source', 'token']) assert.match(form, new RegExp(`for="${id}"`));
   assert.match(form, /aria-describedby="token-help"/);

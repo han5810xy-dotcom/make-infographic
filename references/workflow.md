@@ -87,8 +87,11 @@ node "$SKILL/scripts/learn.mjs" import --in 学习包.json
 确需公开知识产物时，使用白名单导出，不直接复制私有目录：
 
 ```bash
-node "$SKILL/scripts/publish.mjs" --structure 结构.json --out 公开目录 --consent "我确认发布"
+export MI_RELATION_AUDIT_PUBLIC_KEY="审计方 RSA 公钥 PEM"
+node "$SKILL/scripts/publish.mjs" --structure 结构.json --relation-audit 外部审计.json --out 公开目录 --consent "我确认发布"
 ```
+
+所有正式结构（包括零关系）都必须绑定 `relation-audit.v2` RSA 签名清单；清单绑定最终 `formal_content_hash`，行内 `review_hash` 与 v1 无签名清单不能用于发布或学习。有关系的发布还必须提供同目录 `.evidence.json`，发布时会按当前关系重算内容哈希。`runKnowledgeWorkflow(..., {preview:true})` 只生成待重签预览，预览仍会被正式质量门拒绝。
 
 公开产物只含命题、关系与可选图片，不含原句 evidence、来源路径、学习事件或自述答案。把产物目录交给站点维护者后，可用 `site/tools/import-published.mjs` 导入公共作品页；导入器会再次拒绝私有字段，只更新自己生成的公开文件。
 

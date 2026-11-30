@@ -22,7 +22,7 @@ function svgMap(structure) {
   return Object.fromEntries((structure.views || []).map((view) => [view.id, buildStructureSvg(structure, view)]));
 }
 
-export function checkOutput(structure, { evidenceIndex, svgByView = {} } = {}) {
+export function checkOutput(structure, { evidenceIndex, svgByView = {}, relationAudit = null } = {}) {
   const findings = [];
   const add = (id, message, action, severity = 'error') => findings.push({ id, title: CHECKS.find(([key]) => key === id)?.[1] || id, message, action, severity });
   const byId = new Map(structure.propositions.map((item) => [item.id, item]));
@@ -36,7 +36,7 @@ export function checkOutput(structure, { evidenceIndex, svgByView = {} } = {}) {
     add('evidence-nodes', `关键结论覆盖只有 ${(structure.coverage.ratio * 100).toFixed(1)}%。`, '补回遗漏的关键结论，或明确写入 gaps。', declared ? 'warning' : 'error');
   }
   for (const relation of structure.relations || []) {
-    const errors = [...validateRelation(relation, propositionIds, evidenceIndex), ...relationSemanticErrors(relation, structure, evidenceIndex)];
+    const errors = [...validateRelation(relation, propositionIds, evidenceIndex), ...relationSemanticErrors(relation, structure, evidenceIndex, relationAudit)];
     if (errors.length) add('evidence-edges', errors.join('；'), '补上讲述关系的原句，或删除这条边。');
     if (errors.some((error) => error.includes('方向'))) add('direction', errors.filter((error) => error.includes('方向')).join('；'), '按原句方向改 from/to，或把边移入 gaps。');
     if ((relation.kind === '因果' || relation.kind === '条件') && [byId.get(relation.from)?.layer, byId.get(relation.to)?.layer].includes('example')) add('example-layer', `${relation.id} 把例子和主结论连成了因果或条件。`, '改成支持／包含，或删除这条边。');
@@ -71,7 +71,7 @@ export function checkOutput(structure, { evidenceIndex, svgByView = {} } = {}) {
   return findings;
 }
 
-export function degradeStructure(input, { evidenceIndex } = {}) {
+export function degradeStructure(input, { evidenceIndex, relationAudit = null } = {}) {
   let structure = structuredClone(input);
   const actions = [];
   for (let round = 0; round < 3; round++) {
@@ -89,7 +89,7 @@ export function degradeStructure(input, { evidenceIndex } = {}) {
     structure.propositions = validNodes;
     const validEdges = [];
     for (const relation of structure.relations || []) {
-      const errors = [...validateRelation(relation, ids, evidenceIndex), ...relationSemanticErrors(relation, structure, evidenceIndex)];
+      const errors = [...validateRelation(relation, ids, evidenceIndex), ...relationSemanticErrors(relation, structure, evidenceIndex, relationAudit)];
       if (!ids.has(relation.from) || !ids.has(relation.to) || errors.length) {
         structure.gaps.push({ missing: '一条关系未通过证据检查，已移除', why: errors.join('；') || '端点命题已被移除' });
         actions.push(`移除关系 ${relation.id}`);
@@ -105,9 +105,9 @@ export function degradeStructure(input, { evidenceIndex } = {}) {
     }
     structure.views = buildViews(structure, evidenceIndex);
     structure = finalizeStructure(structure);
-    const findings = checkOutput(structure, { evidenceIndex, svgByView: svgMap(structure) });
+    const findings = checkOutput(structure, { evidenceIndex, svgByView: svgMap(structure), relationAudit });
     if (!findings.some((item) => item.severity === 'error')) return { structure, actions, findings, degraded: actions.length > 0 };
   }
-  const findings = checkOutput(structure, { evidenceIndex, svgByView: svgMap(structure) });
+  const findings = checkOutput(structure, { evidenceIndex, svgByView: svgMap(structure), relationAudit });
   return { structure, actions, findings, degraded: true };
 }

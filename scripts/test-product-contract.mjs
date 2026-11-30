@@ -7,6 +7,9 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { REQUIRED_FILES, VERSION } from './release-contract.mjs';
 import { scrubArtifact } from './publish.mjs';
+import { formalStructureHash, stableConceptId } from './knowledge-contract.mjs';
+import { resolveAuthoring } from './knowledge-authoring.mjs';
+import { signedRelationAudit } from './test-audit-key.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 
@@ -42,13 +45,29 @@ test('trace parser copies remain byte-identical and reject forged ids', async ()
 });
 
 test('public artifacts use a whitelist and never include evidence or learning state', () => {
-  const artifact = scrubArtifact({
-    id: 's_1234567890abcdef', topic: '学习', headline: '标题', source_hash: 'private-source', events: [{ answer: '私有答案' }],
-    propositions: [{ id: 'p1', concept_id: 'c_1234567890abcdef', kind: '主张', text: '一个判断', provenance: 'summary', evidence: [{ quote_id: 'private-quote' }], weight: 0.9 }],
-    relations: [{ from: 'p1', to: 'p1', kind: '支持', evidence: [{ quote_id: 'private-quote' }] }],
-  });
-  assert.equal(artifact.propositions[0].concept_id, 'c_1234567890abcdef');
+  const source = '助手：一个判断。';
+  const privateStructure = resolveAuthoring({
+    topic: '学习', headline: '标题',
+    propositions: [{ id: 'p1', kind: '主张', layer: 'main', text: '一个判断', evidence: [{ speaker: 'assistant', turn_index: 0, text: '一个判断。', verbatim: true }], provenance: 'summary', weight: 0.9 }],
+    relations: [{ id: 'r1', from: 'p1', to: 'p1', kind: '支持', evidence: [{ speaker: 'assistant', turn_index: 0, text: '一个判断。', verbatim: true }], strength: 0.5 }],
+    topo: 'chain', backbone: ['p1'], gaps: [],
+  }, source).structure;
+  privateStructure.quality_status = { passed: true, errors: [] };
+  privateStructure.formal_content_hash = formalStructureHash(privateStructure);
+  privateStructure.source_hash = 'private-source';
+  privateStructure.events = [{ answer: '私有答案' }];
+  privateStructure.private_quote = 'private-quote';
+  const audit = signedRelationAudit({
+    auditor: 'test-external-auditor', audited_at: '2026-11-28T00:00:00.000Z', method: 'test fixture external review', items: [],
+  }, privateStructure);
+  privateStructure.relation_audit_manifest = audit;
+  const artifact = scrubArtifact(privateStructure, audit);
+  assert.equal(artifact.propositions[0].concept_id, stableConceptId({ kind: '主张', text: '一个判断' }));
   assert.equal(artifact.relations.length, 0);
+  const forged = structuredClone(artifact);
+  forged.id = 's_1234567890abcdef';
+  forged.propositions[0].concept_id = 'c_1234567890abcdef';
+  assert.throws(() => scrubArtifact(forged), /发布边界拒绝概念身份/);
   const text = JSON.stringify(artifact);
   for (const forbidden of ['private-source', '私有答案', 'private-quote', 'evidence', 'weight', 'events']) assert.ok(!text.includes(forbidden), forbidden);
 });

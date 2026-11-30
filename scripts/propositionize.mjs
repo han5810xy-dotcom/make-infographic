@@ -1,11 +1,14 @@
 import { cleanDisplay } from './collect.mjs';
 import { stableQuoteId } from './contract.mjs';
-import { finalizeStructure, visibleLen, evidenceIndexFromCollected } from './knowledge-contract.mjs';
+import { finalizeStructure, markCandidateOnly, visibleLen, evidenceIndexFromCollected, sha256 } from './knowledge-contract.mjs';
 
 const BLOCKED = /^(?:你好|您好|嗨|哈喽|谢谢|多谢|明白了|好的|好|没问题|可以|继续|请继续|你继续|我现在|我先|让我|接下来我|下一步我|收到|嗯|哦|啊|呀|吧|呢|吗)[。！!?，,\s]*$/i;
 const META = /^(?:任务|要求|指令|背景|说明|备注|测试|回归|验收|实现|修改|修复|重跑|检查|继续执行|不要问我|我自己定|做完报告)\s*[:：]/;
 const LOW_VALUE = /^(?:```|[{}\[\]]|["'][^"']+["']\s*:|[A-Za-z_][A-Za-z0-9_]*\s*:|#{1,6}\s|[-*+]\s|\d+[.)]\s|https?:\/\/)/;
 const TASK_SECTION = /^(?:任务|目标|技术栈|目录|流程|命令|环境变量|验收|不做|注意事项|要求|指令)\s*[:：]?\s*$/;
+const AMBIGUOUS_DIRECTION = /(?:可能.{0,30}也可能|既可能.{0,30}又可能|可能是.{0,30}也可能是|方向.{0,8}(?:不确定|未定|不明确))/;
+const EVIDENCE_GAP = /(?:(?:没有看到|未看到|没看到|缺少|缺乏).{0,12}(?:对照|证据|数据|支持)|(?:对照|证据|数据|支持).{0,8}(?:不足|缺失|缺少)|无法确认|不能确定)/;
+const UNSUPPORTED_CERTAINTY = /^(?:由此可知|由此可见|显然|所以|因此)?[，,]?\s*.{0,20}(?:一定|必然|肯定|毫无疑问)/;
 const TOPIC_ANCHORS = Object.freeze(['记忆', '学习', '复习', '证据', '命题', '关系', '结构', '排版', '渲染', '浏览器', '安装', '依赖', 'Node', 'pnpm', 'npm', '发布', '站点', '页面', '产品', '用户', '对话', '知识', '数学', '哲学', '日语', '测试', '性能', '安全', '数据', '模型', '提示', '工作流', '卡片']);
 
 const compact = (value) => String(value ?? '').toLowerCase().replace(/[\s，。！？；：、,.!?;:"“”‘’'()（）《》〈〉「」『』\[\]—…]/g, '');
@@ -80,13 +83,23 @@ export function topicAnchorsOf(text) {
   return TOPIC_ANCHORS.filter((anchor) => value.toLowerCase().includes(anchor.toLowerCase()));
 }
 
-export function propositionCandidates(collected) {
+export function autoCandidateSkipReason(text, speaker) {
+  if (AMBIGUOUS_DIRECTION.test(text)) return { missing: '关系置信不足，方向不确定，未建立命题', why: text };
+  if (EVIDENCE_GAP.test(text)) return { missing: '证据不足，未建立命题', why: text };
+  if (speaker === 'user' && UNSUPPORTED_CERTAINTY.test(text)) return { missing: '无据确定结论，未建立候选命题', why: text };
+  return null;
+}
+
+export function propositionCandidates(collected, { onSkip = null } = {}) {
   const candidates = [];
+  const documentId = collected.source_hash || sha256(JSON.stringify(collected.utterances || []));
   for (const utterance of collected.utterances || []) {
     for (const sentence of splitSentence(utterance.text)) {
       for (const quote of splitClause(sentence)) {
         const text = cleanDisplay(quote);
         if (!text || BLOCKED.test(text) || META.test(text) || LOW_VALUE.test(text) || TASK_SECTION.test(text)) continue;
+        const skipped = autoCandidateSkipReason(text, utterance.speaker);
+        if (skipped) { onSkip?.({ ...skipped, text, quote, speaker: utterance.speaker, turn_index: utterance.turn_index }); continue; }
         if (/\n\s*(?:```|[{}\[\]]|["'][^"']+["']\s*:)/.test(quote)) continue;
         if (visibleLen(text) < 4 || visibleLen(text) > 60) continue;
         candidates.push({
@@ -94,7 +107,9 @@ export function propositionCandidates(collected) {
           quote,
           speaker: utterance.speaker,
           turn_index: utterance.turn_index,
-          quote_id: stableQuoteId({ speaker: utterance.speaker, turnIndex: utterance.turn_index, text: quote }),
+          document_id: documentId,
+          quote_id: stableQuoteId({ speaker: utterance.speaker, turnIndex: utterance.turn_index, text: quote, documentId }),
+          quote_id_scheme: 'quote-id.source-v1',
           kind: kindOf(text),
           provenance: text === quote ? 'quote' : 'summary',
         });
@@ -110,7 +125,8 @@ function topicScore(candidate, anchors) {
 }
 
 export function buildPropositions(collected, { topic = '' } = {}) {
-  const candidates = propositionCandidates(collected);
+  const gaps = [];
+  const candidates = propositionCandidates(collected, { onSkip: ({ missing, why }) => gaps.push({ missing, why }) });
   const anchorCounts = new Map();
   for (const candidate of candidates) {
     for (const anchor of topicAnchorsOf(candidate.text)) anchorCounts.set(anchor, (anchorCounts.get(anchor) || 0) + 1);
@@ -118,7 +134,6 @@ export function buildPropositions(collected, { topic = '' } = {}) {
   const dominant = [...anchorCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] || '';
   const seen = new Set();
   const propositions = [];
-  const gaps = [];
   for (const candidate of candidates) {
     const key = compact(candidate.text);
     if (seen.has(key)) continue;
@@ -131,6 +146,7 @@ export function buildPropositions(collected, { topic = '' } = {}) {
       weight: 0.5,
       provenance: candidate.provenance,
       layer: candidate.kind === '例子' || /^(?:例如|比如|举例)/.test(candidate.text) ? 'example' : 'main',
+      candidate_only: true,
     });
   }
   for (const utterance of collected.utterances || []) {
@@ -151,19 +167,23 @@ export function buildPropositions(collected, { topic = '' } = {}) {
     backbone: [],
     gaps,
   };
-  const finalized = finalizeStructure(structure);
-  const structures = splitByTopic(finalized);
   const evidenceIndex = evidenceIndexFromCollected(collected);
   for (const candidate of candidates) {
     const utterance = (collected.utterances || []).find((item) => item.speaker === candidate.speaker && item.turn_index === candidate.turn_index);
     evidenceIndex.set(candidate.quote_id, { ...candidate, source_text: utterance?.text || candidate.quote });
   }
+  const stats = { candidate_count: candidates.length, proposition_count: propositions.length, structure_count: propositions.length ? 1 : 0, gap_count: gaps.length, dominant_topic: dominant };
+  if (!propositions.length) return { structure: null, structures: [], evidenceIndex, candidates, gaps, stats };
+  const finalized = markCandidateOnly(finalizeStructure(structure));
+  const structures = splitByTopic(finalized);
+  stats.structure_count = structures.length;
   return {
     structure: structures[0],
     structures,
     evidenceIndex,
     candidates,
-    stats: { candidate_count: candidates.length, proposition_count: propositions.length, structure_count: structures.length, gap_count: gaps.length, dominant_topic: dominant },
+    gaps,
+    stats,
   };
 }
 

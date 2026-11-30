@@ -19,7 +19,8 @@ const stageNames = ['未留下提取记录', '回忆', '解释', '应用', '迁�
 const tabs = ['review', 'graph', 'explanations', 'archive'];
 const params = new URLSearchParams(location.hash.slice(1));
 const token = params.get('token') || sessionStorage.getItem('make-infographic-learn-token') || '';
-if (token) sessionStorage.setItem('make-infographic-learn-token', token);
+const tokenValid = /^[a-f0-9]{64}$/.test(token);
+if (tokenValid) sessionStorage.setItem('make-infographic-learn-token', token);
 if (params.has('token')) history.replaceState(null, '', location.pathname);
 let state = null;
 let current = null;
@@ -32,7 +33,7 @@ function fatal(message) {
   $('#workbench').hidden = true;
 }
 
-if (!/^[a-f0-9]{64}$/.test(token)) {
+if (!tokenValid) {
   fatal('地址里缺少有效的本机令牌。请从命令行打印的完整地址打开，包括 # 后面的内容。令牌只保存在本机。');
 }
 
@@ -323,7 +324,7 @@ for (const [button, target] of [['refresh-review', 'review'], ['refresh-graph', 
   });
 }
 
-if (token) {
+if (tokenValid) {
   $('#workbench').hidden = false;
   $('#fatal').hidden = true;
   (async () => {

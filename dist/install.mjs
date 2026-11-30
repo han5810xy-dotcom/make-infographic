@@ -7,8 +7,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const CONTRACT = {
-  "VERSION": "2.1.1",
-  "ARCHIVE_NAME": "make-infographic-2.1.1.zip",
+  "VERSION": "2.1.2",
+  "ARCHIVE_NAME": "make-infographic-2.1.2.zip",
   "REQUIRED_FILES": [
     "SKILL.md",
     "package.json",
@@ -55,9 +55,11 @@ const CONTRACT = {
     "assets/demo-turn-card.png",
     "assets/demo-knowledge-source.md",
     "examples/knowledge-ioed-authored.json",
+    "examples/knowledge-ioed-audit.json",
+    "examples/knowledge-ioed-audit-public.pem",
     "examples/knowledge-ioed-main.png",
-    "examples/knowledge-ioed-backbone.png",
     "examples/knowledge-ioed-detail.png",
+    "examples/knowledge-ioed-overview.png",
     "bridge/server.mjs",
     "extension/manifest.json",
     "extension/trace-core.js",
